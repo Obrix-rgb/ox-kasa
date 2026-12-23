@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#07120F">
+<meta name="referrer" content="no-referrer">
+<title>OX Kasa</title>
+<link rel="stylesheet" href="ui/stil.css">
+</head>
+<body>
+<div id="kok">
+
+  <!-- ============ 1) İLK KURULUM ============ -->
+  <section id="ekran-kurulum" class="ekran gizli">
+    <div class="uzay">
+      <div class="marka">
+        <div class="marka-simge">
+          <svg viewBox="0 0 64 64" width="76" height="76" aria-hidden="true">
+            <defs>
+              <linearGradient id="kg1" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#1E4C40"/><stop offset="1" stop-color="#0A1B16"/>
+              </linearGradient>
+              <linearGradient id="kg2" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#F5C15B"/><stop offset="1" stop-color="#C58A2C"/>
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#kg1)"/>
+            <path d="M14 20 C22 12 26 24 32 26 C38 24 42 12 50 20 C46 15 40 16 36 24 C34 27 33 28 32 28 C31 28 30 27 28 24 C24 16 18 15 14 20 Z" fill="url(#kg2)"/>
+            <ellipse cx="32" cy="35" rx="12" ry="13" fill="url(#kg2)"/>
+            <circle cx="32" cy="30" r="3.4" fill="#0A1B16"/>
+            <path d="M30.2 31.6 L33.8 31.6 L34.6 37.4 L29.4 37.4 Z" fill="#0A1B16"/>
+          </svg>
+        </div>
+        <h1>OX Kasa</h1>
+        <p class="alt">Sunucusuz · AES-256-GCM · Argon2id</p>
+      </div>
+
+      <div class="kart">
+        <h2>Ana parolanı belirle</h2>
+        <div class="bilgi" id="kurulum-bilgi">
+          Kasan bu cihazda doğar. Parolan <b>hiçbir yere gönderilmez</b>,
+          yalnız cihazında <b>Argon2id</b> ile anahtara dönüştürülür.
+          Parolanı unutursan kurtarma anahtarı dışında geri alma yolu yoktur.
+        </div>
+        <label for="k-parola">Ana parola</label>
+        <input id="k-parola" type="password" autocomplete="off" autocapitalize="off"
+               autocorrect="off" spellcheck="false" placeholder="en az 8 karakter">
+        <div class="guc"><div class="guc-cubuk" id="k-guc-cubuk"></div></div>
+        <div class="guc-yazi" id="k-guc-yazi">—</div>
+        <label for="k-parola2">Ana parola (tekrar)</label>
+        <input id="k-parola2" type="password" autocomplete="off" autocapitalize="off"
+               autocorrect="off" spellcheck="false" placeholder="aynı parolayı yaz">
+        <button class="birincil" id="btn-kur">Kasayı oluştur</button>
+        <div class="hata gizli" id="k-hata"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 2) KİLİT AÇMA ============ -->
+  <section id="ekran-kilit" class="ekran gizli">
+    <div class="uzay">
+      <div class="marka">
+        <div class="marka-simge">
+          <svg viewBox="0 0 64 64" width="72" height="72" aria-hidden="true">
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#kg1)"/>
+            <ellipse cx="32" cy="35" rx="12" ry="13" fill="url(#kg2)"/>
+            <circle cx="32" cy="30" r="3.4" fill="#0A1B16"/>
+            <path d="M30.2 31.6 L33.8 31.6 L34.6 37.4 L29.4 37.4 Z" fill="#0A1B16"/>
+          </svg>
+        </div>
+        <h1>OX Kasa</h1>
+        <p class="alt" id="kilit-alt">Kasa kilitli</p>
+      </div>
+
+      <div class="kart">
+        <label for="g-parola">Ana parola</label>
+        <input id="g-parola" type="password" autocomplete="off" autocapitalize="off"
+               autocorrect="off" spellcheck="false" placeholder="ana parolan">
+        <button class="birincil" id="btn-ac">Kilidi aç</button>
+        <button class="baglanti" id="btn-kurtarma-ac">Kurtarma anahtarıyla aç</button>
+        <div class="hata gizli" id="g-hata"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 3) KASA ============ -->
+  <section id="ekran-kasa" class="ekran gizli">
+    <header class="ust">
+      <div class="ust-sol">
+        <div class="logo-mini">OX</div>
+        <div>
+          <div class="ust-ad">OX Kasa</div>
+          <div class="ust-alt" id="kasa-alt">kilitli · AES-256-GCM</div>
+        </div>
+      </div>
+      <div class="ust-sag">
+        <button class="simge-dgm" id="btn-uret" title="Parola üretici">⚙</button>
+        <button class="simge-dgm" id="btn-ayarlar" title="Ayarlar">⋯</button>
+      </div>
+    </header>
+
+    <div class="arama-kutu">
+      <input id="arama" type="search" placeholder="Kayıt ara…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button class="mini vurgulu" id="btn-ekle">＋ Ekle</button>
+    </div>
+
+    <div class="liste" id="kayit-listesi"></div>
+
+    <div class="bos gizli" id="liste-bos">
+      <div class="bos-simge">◇</div>
+      <div class="bos-ad">Kasa boş</div>
+      <div class="bos-alt">İlk kaydını eklemek için <b>＋ Ekle</b>'ye dokun.</div>
+    </div>
+
+    <button class="fab" id="fab-ekle" title="Kayıt ekle">＋</button>
+  </section>
+
+  <!-- ============ PANEL (kayıt / ayar / üretici / yedek) ============ -->
+  <div id="katman" class="katman gizli">
+    <div class="panel" id="panel"></div>
+  </div>
+
+  <!-- ============ GÜNCELLEME EKRANI (engelleyici) ============ -->
+  <div id="guncelleme-katman" class="gunc-katman gizli">
+    <div class="gunc-kart">
+      <h2>Güncelleme gerekli</h2>
+      <div class="gunc-alt" id="gunc-alt">Yeni sürüm çıktı. Uygulama güncellenene kadar açılamaz.</div>
+      <div class="gunc-surum" id="gunc-surum"></div>
+      <div class="gunc-notlar" id="gunc-notlar"></div>
+      <div class="gunc-yuzde gizli" id="gunc-yuzde"><div class="gunc-cubuk" id="gunc-cubuk"></div></div>
+      <button class="birincil" id="gunc-indir">İndir ve kur</button>
+      <button class="baglanti" id="gunc-tarayici">Tarayıcıda aç</button>
+      <div class="hata gizli" id="gunc-hata"></div>
+    </div>
+  </div>
+
+  <!-- ============ KURTARMA EKRANI ============ -->
+  <div id="kurtarma-katman" class="katman gizli">
+    <div class="panel" id="kurtarma-panel"></div>
+  </div>
+
+  <!-- ============ TOAST ============ -->
+  <div id="toast" class="toast gizli"></div>
+</div>
+<script src="ui/uygulama.js"></script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+yap/
+keys/
+*.apk
+*.idsig
+*.log
