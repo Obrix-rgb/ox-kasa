@@ -10,6 +10,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 /**
  * Arayüz sunucusu: yalnız 127.0.0.1, rastgele port, her istekte rastgele jeton isteniyor.
@@ -17,6 +18,7 @@ import java.nio.charset.StandardCharsets;
  */
 public final class YerelSunucu {
     private final Context ctx;
+    private final Kasa kasa;
     private final String jeton = Kripto.hex(Kripto.rastgele(12));
     private volatile boolean calisiyor;
     private ServerSocket ss;
@@ -24,6 +26,7 @@ public final class YerelSunucu {
 
     public YerelSunucu(Context c) {
         this.ctx = c.getApplicationContext();
+        this.kasa = Kasa.al(this.ctx);
     }
 
     public void basla() throws IOException {
@@ -102,6 +105,10 @@ public final class YerelSunucu {
                 yaz(cikis, "403 Forbidden", "text/plain", new byte[0]);
                 return;
             }
+            if (yol.startsWith("m/")) {
+                dosyaSun(cikis, yol.substring(2), yontem);
+                return;
+            }
             if (yol.isEmpty()) yol = "ui/index.html";
             else if (yol.endsWith("/")) yol = yol + "index.html";
             if (!yol.startsWith("ui/")) {
@@ -117,6 +124,39 @@ public final class YerelSunucu {
             if ("HEAD".equals(yontem)) cikis.flush();
         } catch (Exception ignored) {
         }
+    }
+
+    /** Şifreli dosya deposundan şifresini çözerek gönderir: /<jeton>/m/<dosyaId> */
+    private void dosyaSun(OutputStream cikis, String id, String yontem) throws IOException {
+        if (!DosyaDepo.idGecerli(id)) {
+            yaz(cikis, "400 Bad Request", "text/plain", new byte[0]);
+            return;
+        }
+        Map<String, Object> meta = kasa.dosyaMeta(id);
+        if (meta == null) {
+            yaz(cikis, "404 Not Found", "text/plain", "yok".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        InputStream in = kasa.dosyaAkis(id);
+        if (in == null) {
+            yaz(cikis, "404 Not Found", "text/plain", "yok".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        long boyut = Json.alSayi(meta, "boyut", 0);
+        String mime = Json.al(meta, "mime", "application/octet-stream");
+        cikis.write(("HTTP/1.1 200 OK\r\nContent-Type: " + mime + "\r\nContent-Length: " + boyut
+                + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        if (!"HEAD".equals(yontem)) {
+            try (InputStream k = in) {
+                byte[] b = new byte[64 * 1024];
+                int r;
+                while ((r = k.read(b)) > 0) cikis.write(b, 0, r);
+            }
+        } else {
+            in.close();
+        }
+        cikis.flush();
     }
 
     private static String baslikOku(InputStream giris) throws IOException {

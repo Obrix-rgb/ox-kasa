@@ -78,6 +78,7 @@
         <input id="g-parola" type="password" autocomplete="off" autocapitalize="off"
                autocorrect="off" spellcheck="false" placeholder="ana parolan">
         <button class="birincil" id="btn-ac">Kilidi aç</button>
+        <button class="parmak gizli" id="btn-biyo">👆 Parmak iziyle aç</button>
         <button class="baglanti" id="btn-kurtarma-ac">Kurtarma anahtarıyla aç</button>
         <div class="hata gizli" id="g-hata"></div>
       </div>
@@ -100,20 +101,42 @@
       </div>
     </header>
 
-    <div class="arama-kutu">
-      <input id="arama" type="search" placeholder="Kayıt ara…" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button class="mini vurgulu" id="btn-ekle">＋ Ekle</button>
+    <div class="sekmeler" id="kasa-sekme">
+      <button data-bolum="kayit" class="aktif">🔑 Kayıtlar</button>
+      <button data-bolum="dosya">📎 Dosyalar</button>
     </div>
 
-    <div class="liste" id="kayit-listesi"></div>
+    <div id="bolum-kayit" class="bolum">
+      <div class="arama-kutu">
+        <input id="arama" type="search" placeholder="Kayıt ara…" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="mini vurgulu" id="btn-ekle">＋ Ekle</button>
+      </div>
 
-    <div class="bos gizli" id="liste-bos">
-      <div class="bos-simge">◇</div>
-      <div class="bos-ad">Kasa boş</div>
-      <div class="bos-alt">İlk kaydını eklemek için <b>＋ Ekle</b>'ye dokun.</div>
+      <div class="liste" id="kayit-listesi"></div>
+
+      <div class="bos gizli" id="liste-bos">
+        <div class="bos-simge">◇</div>
+        <div class="bos-ad">Kasa boş</div>
+        <div class="bos-alt">İlk kaydını eklemek için <b>＋ Ekle</b>'ye dokun.</div>
+      </div>
     </div>
 
-    <button class="fab" id="fab-ekle" title="Kayıt ekle">＋</button>
+    <div id="bolum-dosya" class="bolum gizli">
+      <div class="arama-kutu">
+        <input id="dosya-arama" type="search" placeholder="Dosya ara…" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="mini vurgulu" id="btn-dosya-ekle">＋ Dosya ekle</button>
+      </div>
+
+      <div class="liste" id="dosya-listesi"></div>
+
+      <div class="bos gizli" id="dosya-bos">
+        <div class="bos-simge">📎</div>
+        <div class="bos-ad">Dosya yok</div>
+        <div class="bos-alt">Fotoğraf, video, belge… her tür dosyayı<br>şifreleyip kasaya sakla.</div>
+      </div>
+    </div>
+
+    <button class="fab" id="fab-ekle" title="Ekle">＋</button>
   </section>
 
   <!-- ============ PANEL (kayıt / ayar / üretici / yedek) ============ -->

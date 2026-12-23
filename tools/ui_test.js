@@ -134,6 +134,10 @@ document.documentElement = yeniDugum('html');
   }
 })();
 
+// index.html'deki sekme düğmeleri (mini DOM statik HTML'i taşımaz → elle tohumla)
+getir('#kasa-sekme').innerHTML =
+  '<button data-bolum="kayit" class="aktif"></button><button data-bolum="dosya"></button>';
+
 const sandbox = {
   window: null,
   document,
@@ -154,12 +158,30 @@ let KURULU = false;
 let KILITLI = true;
 let ENGEL = false;
 const KAYITLAR = [];
+const DOSYALAR = [];
+const BIYO = { var: true, etkin: false };
 const cagrilanlar = [];
 const cagriArg = {};
 
 const SUNUCU = {
-  durum: () => ({ ok: true, kurulu: KURULU, kilitli: KILITLI, surum: '1.0.0', surumKod: 10000,
+  durum: () => ({ ok: true, kurulu: KURULU, kilitli: KILITLI, surum: '1.1.0', surumKod: 10100,
     ayar: { kilitSn: 60, panoSn: 30 }, engel: ENGEL }),
+  biyoDurum: () => ({ ok: true, 'var': BIYO['var'], etkin: BIYO.etkin }),
+  biyoEtkinlestir: () => { if (!BIYO['var']) return { ok: false, hata: 'yok' }; BIYO.etkin = true; return { ok: true, mesaj: 'Parmak iziyle açma etkinleştirildi' }; },
+  biyoKapat: () => { BIYO.etkin = false; return { ok: true, mesaj: 'Parmak iziyle açma kapatıldı' }; },
+  biyoAc: () => { if (!BIYO.etkin) return { ok: false, hata: 'etkin değil' }; KILITLI = false; return { ok: true, mesaj: 'Kasa açıldı' }; },
+  dosyalar: () => KILITLI ? { ok: false, hata: 'Kasa kilitli' } : { ok: true, liste: DOSYALAR },
+  dosyaSec: () => ({ ok: true, mesaj: 'Dosya seçici açıldı' }),
+  dosyaAc: () => ({ ok: true, mesaj: 'Dosya açılıyor' }),
+  dosyaDisariAktar: () => ({ ok: true, mesaj: 'Kaydetme ekranı açıldı' }),
+  dosyaSil: (a) => {
+    const i = DOSYALAR.findIndex((x) => x.id === a.a);
+    if (i < 0) return { ok: false, hata: 'Dosya bulunamadı' };
+    DOSYALAR.splice(i, 1);
+    return { ok: true, mesaj: 'Dosya silindi' };
+  },
+  tamYedekKaydet: () => ({ ok: true, mesaj: 'Tam yedek hazırlanıyor…' }),
+  yedekAc: () => ({ ok: true, mesaj: 'Dosya seçici açıldı' }),
   uygulamaBilgi: () => ({ ok: true, surum: '1.0.0', sifreleme: 'AES-256-GCM', engel: ENGEL }),
   parolaGuc: (a) => ({ ok: true, entropi: 80, zayif: /^(12345678|password1|abcd1234)$/.test(a.a) }),
   kur: (a) => {
@@ -189,7 +211,7 @@ const SUNUCU = {
   },
   totp: () => ({ ok: true, kod: '123456', kalan: 17, donem: 30, hane: 6 }),
   uret: (a) => ({ ok: true, sifre: 'Xk9!mQ2w#Lp7$Vz4@Rt8', entropi: 131 }),
-  ayarOku: () => ({ ok: true, kilitSn: 60, panoSn: 30 }),
+  ayarOku: () => ({ ok: true, kilitSn: 60, panoSn: 30, biyo: { 'var': BIYO['var'], etkin: BIYO.etkin } }),
   ayarYaz: (a) => ({ ok: true, kilitSn: a.a === 'kilitSn' ? a.b : 60, panoSn: a.a === 'panoSn' ? a.b : 30 }),
   // (kilitSn 60 → 300 döngüsü)`
   pano: (a) => ({ ok: true, mesaj: 'Kopyalandı · ' + (a.b || 0) + ' sn sonra panodan silinecek' }),
@@ -197,7 +219,7 @@ const SUNUCU = {
   yedekYukle: () => ({ ok: true, mesaj: 'Yedek yüklendi. Kilitlendi.' }),
   dosyaKaydet: () => ({ ok: true }),
   dosyaAc: () => ({ ok: true }),
-  kasaSil: (a) => { if (a.a !== 'demir-at-kalede-9') return { ok: false, hata: 'Parola yanlış' }; KURULU = false; KILITLI = true; KAYITLAR.length = 0; return { ok: true }; },
+  kasaSil: (a) => { if (a.a !== 'demir-at-kalede-9') return { ok: false, hata: 'Parola yanlış' }; KURULU = false; KILITLI = true; KAYITLAR.length = 0; DOSYALAR.length = 0; BIYO.etkin = false; return { ok: true }; },
   kurtarmaAc: (a) => {
     if (a.a !== 'JK4M-CBCK-SFEI-UV4V-XRCF-MOQI-QUZA') return { ok: false, hata: 'Kurtarma anahtarı geçersiz' };
     KILITLI = false;
@@ -403,6 +425,83 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   getir('#a-kapat').click();
   await bekle(20);
 
+  // ---------- 7b) parmak izi ayarı ----------
+  DOSYALAR.push(
+    { id: 'a1b2c3d4e5f60708', ad: 'tatil.jpg', mime: 'image/jpeg', boyut: 2 * 1024 * 1024, sha256: 'a'.repeat(64), ts: 1700000000000 },
+    { id: '0f1e2d3c4b5a6978', ad: 'rapor.pdf', mime: 'application/pdf', boyut: 15000, sha256: 'b'.repeat(64), ts: 1699999000000 }
+  );
+  getir('#btn-ayarlar').click();
+  await bekle(40);
+  ok(getir('#panel').innerHTML.indexOf('Parmak iziyle aç') >= 0, 'ayarlarda parmak izi satırı var');
+  ok(getir('#panel').innerHTML.indexOf('>Kapalı<') >= 0, 'parmak izi başta kapalı');
+  getir('#a-biyo-dgm').click();
+  await bekle(80);
+  ok(cagrilanlar.indexOf('biyoEtkinlestir') >= 0 && BIYO.etkin === true, 'parmak izi etkinleştirildi');
+  ok(getir('#panel').innerHTML.indexOf('>Açık<') >= 0, 'ayar düğmesi “Açık” oldu');
+  getir('#a-tamyedek').click();
+  await bekle(40);
+  ok(cagrilanlar.indexOf('tamYedekKaydet') >= 0, 'tam yedek (zip) köprüsü çağrıldı');
+  getir('#a-kapat').click();
+  await bekle(20);
+
+  // ---------- 7c) dosyalar bölümü ----------
+  const sekmeler = secimler('#kasa-sekme [data-bolum]');
+  ok(sekmeler.length === 2, 'iki sekme var (Kayıtlar / Dosyalar)');
+  const dosyaSekme = sekmeler.filter((e) => e.getAttribute('data-bolum') === 'dosya')[0];
+  dosyaSekme.click();
+  await bekle(80);
+  ok(gizli('#bolum-dosya') === false && gizli('#bolum-kayit') === true, 'Dosyalar sekmesi açıldı');
+  ok(getir('#dosya-listesi').innerHTML.indexOf('data-dosya="a1b2c3d4e5f60708"') >= 0, 'dosya listesi: tatil.jpg');
+  ok(getir('#dosya-listesi').innerHTML.indexOf('2.0 MB') >= 0 || getir('#dosya-listesi').innerHTML.indexOf('2 MB') >= 0,
+     'dosya boyutu insan okur biçimde');
+  ok(getir('#dosya-listesi').innerHTML.indexOf('rapor.pdf') >= 0, 'dosya listesi: rapor.pdf');
+
+  getir('#btn-dosya-ekle').click();
+  await bekle(40);
+  ok(cagrilanlar.indexOf('dosyaSec') >= 0, '“Dosya ekle” seçiciyi açtı');
+  sandbox.__olay({ olay: 'dosyalarEklendi', veri: { ok: true, liste: [{ id: '1111222233334444', ad: 'video.mp4' }] } });
+  DOSYALAR.push({ id: '1111222233334444', ad: 'video.mp4', mime: 'video/mp4', boyut: 104857600, sha256: 'c'.repeat(64), ts: Date.now() });
+  await bekle(60);
+  ok(getir('#toast').textContent.indexOf('dosya') >= 0, 'ekleme bildirimi (toast)');
+  ok(getir('#dosya-listesi').innerHTML.indexOf('data-dosya="1111222233334444"') >= 0, 'yeni dosya listede');
+  ok(getir('#dosya-listesi').innerHTML.indexOf('100 MB') >= 0, 'video boyutu 100 MB olarak çizildi');
+
+  const dosyaSatirlari = secimler('#dosya-listesi [data-dosya]');
+  const fotoSatir = dosyaSatirlari.filter((e) => e.getAttribute('data-dosya') === 'a1b2c3d4e5f60708')[0];
+  fotoSatir.click();
+  await bekle(60);
+  ok(gizli('#katman') === false, 'dosyaya dokununca panel açıldı');
+  ok(getir('#panel').innerHTML.indexOf('src="m/a1b2c3d4e5f60708"') >= 0, 'resim için uygulama içi önizleme (m/…)');
+  ok(getir('#panel').innerHTML.indexOf('SHA-256') >= 0, 'panelde SHA-256 gösteriliyor');
+  getir('#d-disa').click();
+  await bekle(40);
+  ok(cagriArg.dosyaDisariAktar && cagriArg.dosyaDisariAktar.a === 'a1b2c3d4e5f60708', 'dışa aktar köprüsü çağrıldı');
+  getir('#d-ac').click();
+  await bekle(40);
+  ok(cagriArg.dosyaAc && cagriArg.dosyaAc.a === 'a1b2c3d4e5f60708', 'aç köprüsü çağrıldı');
+  getir('#d-sil').click();
+  await bekle(40);
+  getir('#d-sil-onay').click();
+  await bekle(120);
+  ok(DOSYALAR.filter((x) => x.id === 'a1b2c3d4e5f60708').length === 0, 'dosya silindi');
+  ok(getir('#dosya-listesi').innerHTML.indexOf('data-dosya="a1b2c3d4e5f60708"') < 0, 'liste yenilendi (silinen yok)');
+
+  // arama
+  const dArama = getir('#dosya-arama');
+  dArama.value = 'video';
+  dArama.uyar('input');
+  await bekle(30);
+  ok(getir('#dosya-listesi').innerHTML.indexOf('video.mp4') >= 0 &&
+     getir('#dosya-listesi').innerHTML.indexOf('rapor.pdf') < 0, 'dosya araması süzüyor');
+  dArama.value = '';
+  dArama.uyar('input');
+  await bekle(20);
+
+  // kayıtlar sekmesine geri dön
+  sekmeler.filter((e) => e.getAttribute('data-bolum') === 'kayit')[0].click();
+  await bekle(40);
+  ok(gizli('#bolum-kayit') === false && gizli('#bolum-dosya') === true, 'Kayıtlar sekmesine dönüldü');
+
   // ---------- 8) güncelleme zorlaması ----------
   sandbox.__olay({ olay: 'guncelleme', veri: { ok: true, guncel: false, surum: '1.1.0', mevcut: '1.0.0',
     notlar: '- düzeltmeler', url: 'https://ornek.test/OX-Kasa-1.1.0.apk', sayfa: 'https://ornek.test/surum' } });
@@ -419,6 +518,25 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   ok(sandbox.__geri() === true, 'geri tuşu güncelleme ekranını kapatmıyor');
   sandbox.__olay({ olay: 'kilitlendi', veri: 'ekran-kapandi' });
   ok(gizli('#guncelleme-katman') === false, 'kilitlenme güncelleme ekranını kapatmıyor');
+
+  // ---------- 8b) parmak iziyle kilit açma ----------
+  await bekle(60);
+  ok(gizli('#ekran-kilit') === false, 'kilit ekranı açık');
+  ok(gizli('#btn-biyo') === false, 'parmak izi düğmesi görünür');
+  getir('#btn-biyo').click();
+  await bekle(100);
+  ok(cagrilanlar.indexOf('biyoAc') >= 0, 'parmak izi köprüsü çağrıldı');
+  ok(gizli('#ekran-kasa') === false, 'parmak iziyle kasa açıldı');
+  // parmak izi reddedilirse hata gösterilir
+  sandbox.__olay({ olay: 'kilitlendi', veri: 'ekran-kapandi' });
+  await bekle(30);
+  BIYO.etkin = false;
+  getir('#btn-biyo').click();
+  await bekle(60);
+  ok(gizli('#g-hata') === false, 'parmak izi reddedilince hata gösterildi');
+  await bekle(60);
+  ok(gizli('#btn-biyo') === true, 'geçersiz parmak izi ayarı düğmeyi gizledi');
+  BIYO.etkin = true;
 
   // ---------- 9) kurtarma ile açma ----------
   sandbox.__olay({ olay: 'kilitlendi', veri: 'otomatik' });
@@ -463,8 +581,10 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   await bekle(100);
   ok(gizli('#ekran-kurulum') === false && KURULU === false, 'kasa silindi → kurulum ekranı');
 
-  // ---------- 12) güncelleme engeli açıkken köprü istekleri ------------------
+  // ---------- 12) köprü çağrıları ----------
   ok(cagrilanlar.indexOf('durum') >= 0, 'durum çağrısı yapıldı (engel denetimi köprüde)');
+  ok(cagrilanlar.indexOf('dosyalar') >= 0, 'dosyalar köprüsü çağrıldı');
+  ok(cagrilanlar.indexOf('biyoDurum') >= 0, 'biyoDurum köprüsü çağrıldı');
 
   console.log();
   console.log('SONUC: ' + gecen + '/' + (gecen + kalan));

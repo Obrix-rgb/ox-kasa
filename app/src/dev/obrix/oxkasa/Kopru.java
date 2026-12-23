@@ -89,6 +89,7 @@ public final class Kopru {
             case "kurtarmaAc":
                 return kasa.kurtarmaAc(s1, s2);
             case "kilit":
+                MainActivity.geciciTemizle(ctx);
                 return kasa.kilit();
             case "kayitlar":
                 return kasa.kayitlar();
@@ -102,9 +103,29 @@ public final class Kopru {
                 return kasa.yedekMetni();
             case "yedekYukle":
                 return kasa.yedekYukle(s1);
+            case "tamYedekKaydet":
+                return MainActivity.tamYedekKaydetBaslat();
+            case "dosyalar":
+                return kasa.dosyalar();
+            case "dosyaSec":
+                return MainActivity.dosyaSecBaslat();
+            case "dosyaSil":
+                return kasa.dosyaSil(s1);
+            case "dosyaAc":
+                return MainActivity.dosyaAcBaslat(s1);
+            case "dosyaDisariAktar":
+                return MainActivity.dosyaDisariAktarBaslat(s1);
+            case "biyoDurum":
+                return Biyo.durum(ctx, kasa);
+            case "biyoEtkinlestir":
+                return MainActivity.biyoEtkinlestir();
+            case "biyoKapat":
+                return Biyo.kapat(ctx);
+            case "biyoAc":
+                return MainActivity.biyoAc();
             case "dosyaKaydet":
                 return MainActivity.dosyaKaydetBaslat(s1, s2);
-            case "dosyaAc":
+            case "yedekAc":
                 return MainActivity.dosyaAcBaslat();
             case "kasaSil":
                 return kasa.sil(s1);
@@ -162,6 +183,8 @@ public final class Kopru {
         Map<String, Object> m = Kasa.basarili("");
         m.put("kilitSn", Ayarlar.al(ctx).kilitSn());
         m.put("panoSn", Ayarlar.al(ctx).panoSn());
+        Map<String, Object> b = Biyo.durum(ctx, kasa);
+        m.put("biyo", Json.nesne("var", Json.alBool(b, "var", false), "etkin", Json.alBool(b, "etkin", false)));
         return m;
     }
 

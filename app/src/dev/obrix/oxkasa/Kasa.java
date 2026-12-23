@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -46,9 +47,11 @@ public final class Kasa {
     private static Kasa tek;
 
     private Context ctx;
+    private final File dizin;
     private final File dosya;
     private final File yedekDosya;
     private final File gecici;
+    private DosyaDepo dosyaDepo;
 
     private volatile byte[] dek;             // yalnız açıkken
     private volatile Map<String, Object> veri;
@@ -63,6 +66,7 @@ public final class Kasa {
 
     /** Testler için: yalnız dosya dizini verilir (Android Context gerekmez). */
     Kasa(File dizin) {
+        this.dizin = dizin;
         this.dosya = new File(dizin, DOSYA_ADI);
         this.yedekDosya = new File(dizin, DOSYA_ADI + ".bak");
         this.gecici = new File(dizin, DOSYA_ADI + ".tmp");
@@ -293,6 +297,141 @@ public final class Kasa {
         return basarili("Kasa kilitlendi");
     }
 
+    // ============================================================ kasa kimliği / parmak izi
+    /** Kasa dosyasındaki kimlik (kilitliyken de okunur; gizli bilgi değil). */
+    public String baslikId() {
+        Map<String, Object> ham = dosyaHam;
+        if (ham == null) ham = dosyaOku(dosya);
+        if (ham == null) ham = dosyaOku(yedekDosya);
+        return ham == null ? "" : Json.al(ham, "id", "");
+    }
+
+    /** DEK'in bir kopyası (yalnız açıkken) — parmak izi sarmalaması için; çağıran sıfırlamalı. */
+    public byte[] biyoIcinDek() {
+        byte[] d = dek;
+        return (kilitli || d == null) ? null : d.clone();
+    }
+
+    /** Parmak iziyle çözülen DEK ile kasayı açar (bütünlük: veri gerçekten açılıyor mu?). */
+    public Map<String, Object> biyoIleAc(byte[] adayDek) {
+        if (!kurulu()) return hata("Kasa kurulu değil");
+        if (adayDek == null || adayDek.length != 32) return hata("Parmak izi anahtarı geçersiz");
+        Map<String, Object> ham = dosyaOku(dosya);
+        if (ham == null) ham = dosyaOku(yedekDosya);
+        if (ham == null) return hata("Kasa dosyası okunamadı");
+        try {
+            String id = Json.al(ham, "id", "");
+            String aad = aadMetni(Json.alNesne(ham, "kdf"), id);
+            byte[] acik = kutuAc(adayDek, Json.alNesne(ham, "veri"), aad);
+            Map<String, Object> v = Json.nesneOku(new String(acik, StandardCharsets.UTF_8));
+            if (!VERI_BICIM.equals(Json.al(v, "bicim", ""))) return hata("Kasa içeriği okunamadı");
+            this.dek = adayDek.clone();
+            this.veri = v;
+            this.dosyaHam = ham;
+            this.kilitli = false;
+            this.hataliDeneme = 0;
+            return basarili("Kasa açıldı");
+        } catch (Exception e) {
+            return hata("Parmak izi anahtarı bu kasayı açmıyor");
+        }
+    }
+
+    // ============================================================ dosyalar (her tür)
+    public synchronized DosyaDepo dosyaDepo() {
+        if (dosyaDepo == null) dosyaDepo = new DosyaDepo(new File(dizin, "dosyalar"));
+        return dosyaDepo;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Object> dosyaListesi() {
+        Object o = veri == null ? null : veri.get("dosyalar");
+        if (o instanceof List) return (List<Object>) o;
+        List<Object> l = new ArrayList<>();
+        if (veri != null) veri.put("dosyalar", l);
+        return l;
+    }
+
+    public Map<String, Object> dosyalar() {
+        if (kilitli) return hata("Kasa kilitli");
+        List<Object> l = dosyaListesi();
+        List<Object> temiz = new ArrayList<>();
+        for (Object o : l) {
+            if (o instanceof Map) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> m = (Map<String, Object>) o;
+                if (dosyaDepo().varMi(Json.al(m, "id", ""))) temiz.add(m);
+            }
+        }
+        Map<String, Object> r = basarili("");
+        r.put("liste", temiz);
+        return r;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> dosyaMeta(String id) {
+        if (kilitli || !DosyaDepo.idGecerli(id)) return null;
+        for (Object o : dosyaListesi()) {
+            if (o instanceof Map && id.equals(Json.al((Map<String, Object>) o, "id", ""))) {
+                return (Map<String, Object>) o;
+            }
+        }
+        return null;
+    }
+
+    /** Bir akışı şifreleyip kasaya dosya olarak ekler (her tür: fotoğraf, video, belge…). */
+    public Map<String, Object> dosyaEkle(InputStream in, String ad, String mime) {
+        if (kilitli) return hata("Kasa kilitli");
+        if (in == null) return hata("Dosya okunamadı");
+        try {
+            Map<String, Object> meta = dosyaDepo().yaz(in, ad, mime, dek, baslikId());
+            dosyaListesi().add(meta);
+            veriKaydet();
+            Map<String, Object> r = basarili("Dosya eklendi: " + Json.al(meta, "ad", ""));
+            r.put("dosya", meta);
+            return r;
+        } catch (Exception e) {
+            return hata("Dosya eklenemedi: " + e.getMessage());
+        }
+    }
+
+    public Map<String, Object> dosyaSil(String id) {
+        if (kilitli) return hata("Kasa kilitli");
+        if (!DosyaDepo.idGecerli(id)) return hata("Dosya kimliği geçersiz");
+        List<Object> l = dosyaListesi();
+        boolean bulundu = false;
+        for (int i = l.size() - 1; i >= 0; i--) {
+            Object o = l.get(i);
+            if (o instanceof Map && id.equals(Json.al((Map<String, Object>) o, "id", ""))) {
+                l.remove(i);
+                bulundu = true;
+            }
+        }
+        if (!bulundu) return hata("Dosya bulunamadı");
+        dosyaDepo().sil(id);
+        try {
+            veriKaydet();
+        } catch (Exception e) {
+            return hata("Silinemedi: " + e.getMessage());
+        }
+        return basarili("Dosya silindi");
+    }
+
+    /** Şifresi çözülen dosya akışı (HTTP üzerinden göstermek için). Kilitliyse null. */
+    public InputStream dosyaAkis(String id) {
+        if (kilitli || dosyaMeta(id) == null) return null;
+        try {
+            return dosyaDepo().akis(id, dek, baslikId());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Dosyayı şifresini çözerek hedefe yazar (açma / dışa aktarma). */
+    public long dosyaCoz(String id, java.io.OutputStream out) throws IOException {
+        if (kilitli || dosyaMeta(id) == null) throw new IOException("Dosya yok ya da kasa kilitli");
+        return dosyaDepo().coz(id, out, dek, baslikId());
+    }
+
     // ============================================================ kayıtlar
     @SuppressWarnings("unchecked")
     private List<Object> kayitListesi() {
@@ -452,6 +591,148 @@ public final class Kasa {
         return basarili("Yedek yüklendi. Kilitlendi; yedeğin parolasıyla aç.");
     }
 
+    // ============================================================ tam yedek (kasa + dosyalar)
+    private File geciciDizin() {
+        return ctx != null ? ctx.getCacheDir() : dizin;
+    }
+
+    private void dosyalariTemizle() {
+        File d = new File(dizin, "dosyalar");
+        File[] l = d.listFiles();
+        if (l != null) {
+            for (File f : l) f.delete();
+        }
+        d.delete();
+    }
+
+    /**
+     * Tam yedek: şifreli kasa dosyası + şifreli dosya deposu tek zip'te.
+     * İçerik zaten şifreli olduğu için zip ek koruma sağlamaz; parola yine gereklidir.
+     */
+    public Map<String, Object> tamYedekZip() {
+        if (kilitli) return hata("Kasa kilitli");
+        File hedef = new File(geciciDizin(), "oxkasa-tam-yedek.zip");
+        try {
+            if (hedef.exists()) hedef.delete();
+            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(
+                    new java.io.FileOutputStream(hedef))) {
+                z.setLevel(java.util.zip.Deflater.NO_COMPRESSION);
+                zipEkle(z, "kasa.oxd", dosya);
+                File dd = dosyaDepo().dizin();
+                File[] l = dd.listFiles();
+                if (l != null) {
+                    for (File f : l) {
+                        if (f.isFile() && f.getName().matches("[a-f0-9]{16}\\.oxf")) {
+                            zipEkle(z, "dosyalar/" + f.getName(), f);
+                        }
+                    }
+                }
+            }
+            Map<String, Object> r = basarili("");
+            r.put("dosya", hedef.getAbsolutePath());
+            r.put("boyut", hedef.length());
+            r.put("ad", "OX-Kasa-tam-yedek-"
+                    + new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+                    .format(new java.util.Date()) + ".zip");
+            return r;
+        } catch (Exception e) {
+            return hata("Tam yedek oluşturulamadı: " + e.getMessage());
+        }
+    }
+
+    private static void zipEkle(java.util.zip.ZipOutputStream z, String ad, File f) throws IOException {
+        z.putNextEntry(new java.util.zip.ZipEntry(ad));
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] b = new byte[64 * 1024];
+            int r;
+            while ((r = in.read(b)) > 0) z.write(b, 0, r);
+        }
+        z.closeEntry();
+    }
+
+    /** Tam yedeği (zip) geri yükler: kasa dosyası + dosya deposu değiştirilir, kasa kilitlenir. */
+    public Map<String, Object> tamYedekYukle(File zip) {
+        if (zip == null || !zip.isFile() || zip.length() < 16) return hata("Yedek dosyası okunamadı");
+        if (zip.length() > 4L * 1024 * 1024 * 1024) return hata("Yedek dosyası pek büyük");
+        File yeniKasa = new File(dizin, "kasa.oxd.yeni");
+        File yeniDosyalar = new File(dizin, "dosyalar.yeni");
+        try {
+            if (yeniDosyalar.exists()) bosalt(yeniDosyalar);
+            yeniDosyalar.mkdirs();
+            boolean kasaVar = false;
+            int sayi = 0;
+            try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(
+                    new java.io.BufferedInputStream(new FileInputStream(zip)))) {
+                java.util.zip.ZipEntry e;
+                byte[] b = new byte[64 * 1024];
+                while ((e = z.getNextEntry()) != null) {
+                    if (++sayi > 200000) throw new IOException("Yedekte pek çok girdi var");
+                    String ad = e.getName();
+                    if ("kasa.oxd".equals(ad)) {
+                        try (FileOutputStream o = new FileOutputStream(yeniKasa)) {
+                            long t = 0;
+                            int r;
+                            while ((r = z.read(b)) > 0) {
+                                t += r;
+                                if (t > 64L * 1024 * 1024) throw new IOException("Kasa dosyası pek büyük");
+                                o.write(b, 0, r);
+                            }
+                        }
+                        kasaVar = true;
+                    } else if (ad.matches("dosyalar/[a-f0-9]{16}\\.oxf")) {
+                        File hedef = new File(yeniDosyalar, ad.substring("dosyalar/".length()));
+                        try (FileOutputStream o = new FileOutputStream(hedef)) {
+                            long t = 0;
+                            int r;
+                            while ((r = z.read(b)) > 0) {
+                                t += r;
+                                o.write(b, 0, r);
+                            }
+                        }
+                    }
+                }
+            }
+            if (!kasaVar) return hata("Yedekte kasa dosyası yok");
+            Map<String, Object> ham = dosyaOku(yeniKasa);
+            if (ham == null) return hata("Yedekteki kasa dosyası bozuk");
+            // yerleştir
+            Kripto.sifirla(dek);
+            dek = null;
+            veri = null;
+            dosyaHam = null;
+            kilitli = true;
+            if (dosya.exists()) dosya.delete();
+            if (!yeniKasa.renameTo(dosya)) throw new IOException("Kasa dosyası yazılamadı");
+            dosyalariTemizle();
+            if (!yeniDosyalar.renameTo(new File(dizin, "dosyalar"))) {
+                // rename olmadıysa kopyala
+                File hedefDizin = new File(dizin, "dosyalar");
+                hedefDizin.mkdirs();
+                File[] l = yeniDosyalar.listFiles();
+                if (l != null) {
+                    for (File f : l) kopyala(f, new File(hedefDizin, f.getName()));
+                }
+                bosalt(yeniDosyalar);
+            }
+            yedekDosya.delete();
+            new File(dizin, Biyo.DOSYA).delete();
+            return basarili("Tam yedek yüklendi. Kilitlendi; parolasıyla aç.");
+        } catch (Exception e) {
+            return hata("Tam yedek yüklenemedi: " + e.getMessage());
+        }
+    }
+
+    private static void bosalt(File d) {
+        File[] l = d.listFiles();
+        if (l != null) {
+            for (File f : l) {
+                if (f.isDirectory()) bosalt(f);
+                f.delete();
+            }
+        }
+        d.delete();
+    }
+
     // ============================================================ kasa silme
     public Map<String, Object> sil(String parola) {
         if (!kurulu()) return hata("Kasa yok");
@@ -482,6 +763,9 @@ public final class Kasa {
         dosya.delete();
         yedekDosya.delete();
         gecici.delete();
+        dosyalariTemizle();
+        File b = new File(dizin, Biyo.DOSYA);
+        if (b.exists()) b.delete();
         return basarili("Kasa silindi");
     }
 

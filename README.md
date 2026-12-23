@@ -1,7 +1,7 @@
 # OX Kasa
 
 **Sunucusuz, uçtan uca şifreli parola kasası.** Kasan bu cihazda doğar, hiçbir sunucuya
-bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.0.0** (Android 8+).
+bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.1.0** (Android 8+).
 
 - 🔐 **AES-256-GCM** (her yazımda rastgele 96 bit nonce, 128 bit etiket, AAD ile başlığa bağlı)
 - 🧂 **Argon2id** ana parola → anahtar (64 MiB, t=3, p=4; Bouncy Castle, saf Java)
@@ -12,7 +12,12 @@ bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.0.0*
 - 📵 `FLAG_SECURE` (ekran görüntüsü/video yok), ekran kapanınca anında kilit, otomatik kilit süresi
 - 📋 Panoya kopyalanan sır, ayarlanan süre sonra panodan silinir
 - 🔢 **TOTP** (RFC 6238) üretici · 🎲 **Parola üretici** (sınıf dengesi zorunlu) · güç ölçer
-- 💾 Şifreli **yedek** (`.oxkasa`) kaydet / geri yükle · parola değiştirme · kasa silme
+- 📎 **Dosya kasası**: fotoğraf, video, belge, ses… her tür dosya şifrelenip saklanır
+  (1 MiB parçalı AES-256-GCM; dosya adları dahil her şey şifreli, diskte düz metin yok)
+- 👆 **Parmak iziyle kilit açma**: DEK, donanım Android Keystore anahtarıyla sarılı; anahtar
+  "her kullanımda kullanıcı doğrulaması" ister, parmak izi doğrulanmadan kullanılamaz
+- 💾 Şifreli **yedek** (`.oxkasa`, yalnız kayıtlar) ve **tam yedek** (`.zip`, kasa + bütün dosyalar)
+  kaydet / geri yükle · parola değiştirme · kasa silme
 
 ## Güvenlik tasarımı
 
@@ -47,6 +52,38 @@ Kasa dosyası `kasa.oxd` (JSON, tüm alanlar şifreli kutular):
 - Passkey/Credential Manager entegrasyonu bu sürümde yok (yol haritası).
 - P2P/WebDAV senkron yok; yedekleme dosya ile taşınır.
 
+## Dosya kasası (1.1.0)
+
+- Her dosya 1 MiB'lik parçalara bölünür; her parça ayrı rastgele 96 bit nonce ile AES-256-GCM
+  şifrelenir. AAD (parça başına): `oxkasa|dosya|<dosyaId>|<parçaNo>`.
+  Anahtar: `HKDF(DEK, "oxkasa|v1|dosya|<kasaId>")` — DEK yoksa dosyalar açılamaz.
+- `.oxf` biçimi: `"OXF1" | sürüm | parça boyu | açık toplam | [uzunluk|nonce|ct]…`
+  Başlıktaki toplam uzunluk + parça etiketleri sayesinde **kesilmiş ya da kurcalanmış dosya reddedilir**.
+- Meta (ad, mime, boyut, sha256, tarih) kasa içeriğinde, yani zaten DEK ile şifreli; diskte
+  yalnız `<id>.oxf` görünür (ad yok).
+- **Gösterme**: resimler uygulama içinde `http://127.0.0.1:<jeton>/m/<id>` üzerinden, parça parça
+  şifresi çözülerek gösterilir (geçici dosya yazılmaz). Video/belge gibi türler **Aç** ile
+  `cache/acik/` altına çözülüp `content://dev.obrix.oxkasa.dosya/...` grant'i ile sistem
+  uygulamasına verilir; bu geçici dosyalar kilitlenince/açılışta silinir.
+- **Dışa aktar**: seçilen konuma şifresi çözülerek yazılır (`ACTION_CREATE_DOCUMENT`).
+- **Tam yedek**: kasa dosyası + bütün `.oxf` dosyaları tek `.zip`'te (içerik yine şifreli).
+  Geri yükleme zip'i algılar, kasa + depoyu değiştirir, biyo kaydını sıfırlar ve kilitlenir.
+
+## Parmak iziyle açma (1.1.0)
+
+- Koşul: Android 9+ (API 28) · kayıtlı parmak izi · ekran kilidi (device secure).
+- Etkinleştirince: Android Keystore'da `oxkasa-biyo` takma adıyla AES-256 anahtar üretilir
+  (`setUserAuthenticationRequired(true)`, `setInvalidatedByBiometricEnrollment(true)`,
+  kullanım başına doğrulama). Bu anahtarla **DEK** sarılır ve `biyo.dat`'a yazılır
+  (`{surum,id,iv,ct}`; kasa kimliğine bağlı).
+- Açma: `BiometricPrompt` + `CryptoObject(cipher)` → doğrulama başarılıysa Keystore anahtarı
+  DEK'i çözer → `Kasa.biyoIleAc(dek)` DEK'i `veri` kutusunu açarak doğrular.
+  Parmak izi iptal/başarısız/kilitleme durumlarında DEK hiç açığa çıkmaz.
+- Cihaza yeni parmak izi eklenirse Android anahtarı kalıcı geçersiz kılar
+  (`KeyPermanentlyInvalidatedException`) → `biyo.dat` silinir, ana parolayla açıp yeniden etkinleştirilir.
+- Ayarlar → "Parmak iziyle aç" düğmesi (Açık/Kapalı). Kapatınca Keystore anahtarı ve kayıt silinir.
+- Kasa silinince / tam yedek geri yüklenince `biyo.dat` de silinir.
+
 ## Güncelleme
 
 - Uygulama açılışta ve ön plana gelişte (5 dk'dan seyrek) GitHub Releases'in son sürümünü denetler:
@@ -79,7 +116,10 @@ java  -cp yap/test:app/libs/bcprov.jar:android.jar dev.obrix.oxkasa.TestKasa
 ```
 app/AndroidManifest.xml
 app/src/dev/obrix/oxkasa/
-  MainActivity.java   WebView + yerel sunucu + FLAG_SECURE + otomatik kilit + dosya seçici
+  MainActivity.java   WebView + yerel sunucu + FLAG_SECURE + otomatik kilit + dosya seçici/açma
+  DosyaDepo.java      şifreli dosya deposu (parçalı AES-256-GCM, .oxf)
+  DosyaProvider.java  geçici çözülmüş dosyalar için content provider (grant ile aç)
+  Biyo.java           parmak izi: Android Keystore + BiometricPrompt (CryptoObject)
   Kopru.java          WebView ↔ Java köprüsü (JSON-RPC benzeri)
   Kasa.java           kasa motoru: kur/ac/kilit/kayıt/yedek/kurtarma/parola değiştir
   Kripto.java         Argon2id, HKDF, AES-256-GCM, base64/base32/hex

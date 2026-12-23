@@ -34,6 +34,8 @@
   // ------------------------------------------------------------------ durum
   var S = {
     surum: '', ayar: { kilitSn: 60, panoSn: 30 },
+    biyo: { var: false, etkin: false },
+    bolum: 'kayit', dosyalar: [], dosyaArama: '',
     kayitlar: [], arama: '', guncelleme: null,
     panelTur: null, kayitId: null, gosterildi: {}, surec: null,
     totpZaman: null, uretim: { uzunluk: 20, buyuk: true, kucuk: true, rakam: true, sembol: true, benzerHaric: true }
@@ -194,12 +196,44 @@
   var kilitBagli = false;
   function kilitBasla() {
     ekran('kilit');
-    if (kilitBagli) return;
-    kilitBagli = true;
-    var d = $('#btn-ac');
-    if (d) d.addEventListener('click', kilitAc);
-    var k = $('#btn-kurtarma-ac');
-    if (k) k.addEventListener('click', kurtarmaPaneliniAc);
+    if (!kilitBagli) {
+      kilitBagli = true;
+      var d = $('#btn-ac');
+      if (d) d.addEventListener('click', kilitAc);
+      var k = $('#btn-kurtarma-ac');
+      if (k) k.addEventListener('click', kurtarmaPaneliniAc);
+      var b = $('#btn-biyo');
+      if (b) b.addEventListener('click', biyoIleAc);
+    }
+    biyoDurumYenile();
+  }
+
+  // ---------------------------------------------------------------- parmak izi
+  function biyoDurumYenile() {
+    return cagir('biyoDurum').then(function (r) {
+      if (!r || r.ok === false) return S.biyo;
+      S.biyo = { 'var': !!r['var'], etkin: !!r.etkin };
+      var b = $('#btn-biyo');
+      if (b) b.classList.toggle('gizli', !S.biyo.etkin);
+      return S.biyo;
+    });
+  }
+
+  function biyoIleAc() {
+    hataGoster('#g-hata', '');
+    var b = $('#btn-biyo');
+    if (b) b.disabled = true;
+    cagir('biyoAc').then(function (r) {
+      if (b) b.disabled = false;
+      if (!r || !r.ok) {
+        hataGoster('#g-hata', (r && r.hata) || 'Parmak iziyle açılamadı');
+        biyoDurumYenile();
+        return;
+      }
+      var gp = $('#g-parola');
+      if (gp) gp.value = '';
+      kasaAc();
+    });
   }
 
   function kilitAc() {
@@ -259,7 +293,19 @@
     var alt = $('#kasa-alt');
     if (alt) alt.textContent = 'v' + (S.surum || '') + ' · AES-256-GCM · Argon2id';
     bagla();
+    bolumCiz();
+    ayarYenile();
+    biyoDurumYenile();
     yukle();
+    dosyalariYukle();
+  }
+
+  function ayarYenile() {
+    return cagir('ayarOku').then(function (r) {
+      if (!r || !r.ok) return;
+      S.ayar = { kilitSn: r.kilitSn, panoSn: r.panoSn };
+      if (r.biyo) S.biyo = { 'var': !!r.biyo['var'], etkin: !!r.biyo.etkin };
+    });
   }
 
   var baglandi = false;
@@ -269,7 +315,20 @@
     var ekle = $('#btn-ekle');
     if (ekle) ekle.addEventListener('click', function () { kayitPaneli(null); });
     var fab = $('#fab-ekle');
-    if (fab) fab.addEventListener('click', function () { kayitPaneli(null); });
+    if (fab) fab.addEventListener('click', function () {
+      if (S.bolum === 'dosya') dosyaSec(); else kayitPaneli(null);
+    });
+    $$('#kasa-sekme [data-bolum]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        S.bolum = el.getAttribute('data-bolum') || 'kayit';
+        bolumCiz();
+        if (S.bolum === 'dosya') dosyalariYukle();
+      });
+    });
+    var de = $('#btn-dosya-ekle');
+    if (de) de.addEventListener('click', dosyaSec);
+    var da = $('#dosya-arama');
+    if (da) da.addEventListener('input', function () { S.dosyaArama = da.value || ''; dosyaListesiCiz(); });
     var ayar = $('#btn-ayarlar');
     if (ayar) ayar.addEventListener('click', ayarlarPaneli);
     var uret = $('#btn-uret');
@@ -295,6 +354,148 @@
       S.kayitlar = Array.isArray(r.liste) ? r.liste : [];
       listeyiCiz();
     });
+  }
+
+  // ---------------------------------------------------------------- bölümler / dosyalar
+  function bolumCiz() {
+    var kayit = S.bolum !== 'dosya';
+    var bk = $('#bolum-kayit');
+    var bd = $('#bolum-dosya');
+    if (bk) bk.classList.toggle('gizli', !kayit);
+    if (bd) bd.classList.toggle('gizli', kayit);
+    $$('#kasa-sekme [data-bolum]').forEach(function (el) {
+      el.classList.toggle('aktif', el.getAttribute('data-bolum') === S.bolum);
+    });
+    var fab = $('#fab-ekle');
+    if (fab) fab.setAttribute('title', kayit ? 'Kayıt ekle' : 'Dosya ekle');
+  }
+
+  function dosyaSec() {
+    cagir('dosyaSec').then(function (r) {
+      if (!r || !r.ok) toast((r && r.hata) || 'Dosya seçici açılamadı');
+    });
+  }
+
+  function dosyalariYukle() {
+    return cagir('dosyalar').then(function (r) {
+      if (!r || !r.ok) { if (r && /kilitli/i.test(r.hata || '')) return; return; }
+      S.dosyalar = Array.isArray(r.liste) ? r.liste : [];
+      dosyaListesiCiz();
+    });
+  }
+
+  function boyutYazi(n) {
+    var b = Number(n) || 0;
+    if (b < 1024) return b + ' B';
+    if (b < 1024 * 1024) return (b / 1024).toFixed(b < 10240 ? 1 : 0) + ' KB';
+    if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(b < 10485760 ? 1 : 0) + ' MB';
+    return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function dosyaSimge(mime) {
+    var m = String(mime || '').toLowerCase();
+    if (m.indexOf('image/') === 0) return '🖼';
+    if (m.indexOf('video/') === 0) return '🎬';
+    if (m.indexOf('audio/') === 0) return '🎵';
+    if (m.indexOf('pdf') >= 0) return '📕';
+    if (m.indexOf('zip') >= 0 || m.indexOf('rar') >= 0 || m.indexOf('compress') >= 0 || m.indexOf('tar') >= 0) return '🗜';
+    if (m.indexOf('text') === 0) return '📝';
+    if (m.indexOf('spreadsheet') >= 0 || m.indexOf('excel') >= 0) return '📊';
+    if (m.indexOf('word') >= 0 || m.indexOf('document') >= 0) return '📄';
+    return '📎';
+  }
+
+  function dosyaBul(id) {
+    for (var i = 0; i < S.dosyalar.length; i++) {
+      if (S.dosyalar[i] && String(S.dosyalar[i].id) === String(id)) return S.dosyalar[i];
+    }
+    return null;
+  }
+
+  function dosyaListesiCiz() {
+    var liste = $('#dosya-listesi');
+    var bos = $('#dosya-bos');
+    if (!liste) return;
+    var q = String(S.dosyaArama || '').trim().toLowerCase();
+    var suz = S.dosyalar.filter(function (d) {
+      if (!q) return true;
+      return String(d.ad || '').toLowerCase().indexOf(q) >= 0
+        || String(d.mime || '').toLowerCase().indexOf(q) >= 0;
+    });
+    suz.sort(function (a, b) { return (Number(b.ts) || 0) - (Number(a.ts) || 0); });
+    var h = '';
+    suz.forEach(function (d) {
+      h += '<div class="kayit" data-dosya="' + kacis(d.id) + '">' +
+        '<div class="kayit-simge" style="background:linear-gradient(135deg,#123a31,#0a1f1a)">' +
+        dosyaSimge(d.mime) + '</div>' +
+        '<div class="kayit-orta"><div class="kayit-ad">' + kacis(d.ad || 'dosya') + '</div>' +
+        '<div class="kayit-alt">' + kacis(boyutYazi(d.boyut)) + ' · ' + kacis(tarihSaat(d.ts)) + '</div></div>' +
+        '<div class="kayit-sag">›</div></div>';
+    });
+    liste.innerHTML = h;
+    if (bos) bos.classList.toggle('gizli', !(suz.length === 0 && !q));
+    $$('#dosya-listesi [data-dosya]').forEach(function (el) {
+      el.addEventListener('click', function () { dosyaPaneli(el.getAttribute('data-dosya')); });
+    });
+  }
+
+  function tarihSaat(ts) {
+    var d = new Date(Number(ts) || Date.now());
+    return ('0' + d.getDate()).slice(-2) + '.' + ('0' + (d.getMonth() + 1)).slice(-2) + '.' +
+      d.getFullYear() + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+
+  function dosyaPaneli(id) {
+    var d = dosyaBul(id);
+    if (!d) return panelKapat();
+    var mime = String(d.mime || '');
+    var h = '<h3>' + kacis(d.ad || 'dosya') + '</h3>';
+    if (mime.indexOf('image/') === 0) {
+      h += '<div class="onizleme"><img src="m/' + kacis(d.id) + '" alt=""></div>';
+    }
+    h += '<div class="ayar-satir"><div><div class="ayar-ad">' + kacis(boyutYazi(d.boyut)) + '</div>' +
+      '<div class="ayar-alt">Boyut · ' + kacis(tarihSaat(d.ts)) + '</div></div>' +
+      '<div class="dosya-meta">' + dosyaSimge(mime) + ' ' + kacis(mime || 'bilinmiyor') + '</div></div>' +
+      '<div class="kutu"><div class="dosya-id">SHA-256 ' + kacis(d.sha256 || '') + '</div></div>' +
+      '<div class="dugme-satir">' +
+      '<button class="mini" id="d-disa">Dışa aktar</button>' +
+      '<button class="mini tehlike" id="d-sil">Sil</button>' +
+      '<button class="mini vurgulu" id="d-ac">Aç</button></div>' +
+      '<button class="mini genis" id="d-kapat">Kapat</button>';
+    panelAc(h, 'dosya');
+
+    var ac = $('#d-ac');
+    if (ac) ac.addEventListener('click', function () {
+      cagir('dosyaAc', { a: d.id }).then(function (r) {
+        if (!r || !r.ok) toast((r && r.hata) || 'Dosya açılamadı');
+      });
+    });
+    var disa = $('#d-disa');
+    if (disa) disa.addEventListener('click', function () {
+      cagir('dosyaDisariAktar', { a: d.id }).then(function (r) {
+        if (!r || !r.ok) toast((r && r.hata) || 'Dışa aktarılamadı');
+      });
+    });
+    var sil = $('#d-sil');
+    if (sil) sil.addEventListener('click', function () {
+      panelAc('<h3>Dosyayı sil</h3><div class="bilgi">“' + kacis(d.ad || 'dosya') +
+        '” kasadan kalıcı olarak silinecek. Bu işlem geri alınamaz.</div>' +
+        '<div class="dugme-satir"><button class="mini" id="d-sil-vazgec">Vazgeç</button>' +
+        '<button class="mini tehlike" id="d-sil-onay">Sil</button></div>', 'dosya-sil');
+      var v = $('#d-sil-vazgec');
+      if (v) v.addEventListener('click', function () { dosyaPaneli(d.id); });
+      var o = $('#d-sil-onay');
+      if (o) o.addEventListener('click', function () {
+        cagir('dosyaSil', { a: d.id }).then(function (r) {
+          if (!r || !r.ok) return toast((r && r.hata) || 'Silinemedi');
+          panelKapat();
+          toast('Dosya silindi');
+          dosyalariYukle();
+        });
+      });
+    });
+    var kapat = $('#d-kapat');
+    if (kapat) kapat.addEventListener('click', panelKapat);
   }
 
   function listeyiCiz() {
@@ -614,11 +815,18 @@
       '<div class="ayar-satir" id="a-parola"><div><div class="ayar-ad">Ana parolayı değiştir</div>' +
       '<div class="ayar-alt">Argon2id anahtarı yeniden türetilir</div></div>' +
       '<div class="ayar-deger">›</div></div>' +
+      '<div class="ayar-satir" id="a-biyo"><div><div class="ayar-ad">Parmak iziyle aç</div>' +
+      '<div class="ayar-alt">' + (S.biyo['var'] ? 'Anahtar donanım keystore’unda; parmak izi doğrulanmadan açılamaz'
+        : 'Bu cihazda kullanılamıyor (Android 9+ ve kayıtlı parmak izi gerekir)') + '</div></div>' +
+      '<button class="mini" id="a-biyo-dgm">' + (S.biyo.etkin ? 'Açık' : 'Kapalı') + '</button></div>' +
       '<div class="ayar-satir" id="a-yedek"><div><div class="ayar-ad">Yedeği dosyaya kaydet</div>' +
-      '<div class="ayar-alt">Şifreli kasa dosyası (.oxkasa)</div></div>' +
+      '<div class="ayar-alt">Yalnız kayıtlar · şifreli kasa dosyası (.oxkasa)</div></div>' +
+      '<div class="ayar-deger">›</div></div>' +
+      '<div class="ayar-satir" id="a-tamyedek"><div><div class="ayar-ad">Tam yedeği kaydet</div>' +
+      '<div class="ayar-alt">Kasa + bütün dosyalar · .zip (şifreli)</div></div>' +
       '<div class="ayar-deger">›</div></div>' +
       '<div class="ayar-satir" id="a-geri"><div><div class="ayar-ad">Yedekten geri yükle</div>' +
-      '<div class="ayar-alt">Dosyayı seç · kasa o parolayla açılır</div></div>' +
+      '<div class="ayar-alt">.oxkasa ya da .zip · kasa o parolayla açılır</div></div>' +
       '<div class="ayar-deger">›</div></div>' +
       '<div class="ayar-satir"><div><div class="ayar-ad">Otomatik kilitleme</div>' +
       '<div class="ayar-alt">Arka plana atıldıktan sonra</div></div>' +
@@ -651,9 +859,33 @@
     });
     var geri = $('#a-geri');
     if (geri) geri.addEventListener('click', function () {
-      cagir('dosyaAc').then(function (r) {
+      cagir('yedekAc').then(function (r) {
         if (!r.ok) toast(r.hata || 'Dosya seçilemedi');
       });
+    });
+    var tamyedek = $('#a-tamyedek');
+    if (tamyedek) tamyedek.addEventListener('click', function () {
+      cagir('tamYedekKaydet').then(function (r) {
+        if (!r || !r.ok) toast((r && r.hata) || 'Tam yedek alınamadı');
+      });
+    });
+    var biyoDgm = $('#a-biyo-dgm');
+    if (biyoDgm) biyoDgm.addEventListener('click', function () {
+      if (!S.biyo['var']) return toast('Bu cihazda parmak izi kullanılamıyor');
+      biyoDgm.disabled = true;
+      if (S.biyo.etkin) {
+        cagir('biyoKapat').then(function (r) {
+          biyoDgm.disabled = false;
+          toast((r && r.mesaj) || 'Parmak iziyle açma kapatıldı');
+          ayarYenile().then(ayarlarPaneli);
+        });
+      } else {
+        cagir('biyoEtkinlestir').then(function (r) {
+          biyoDgm.disabled = false;
+          toast((r && r.ok) ? (r.mesaj || 'Etkinleştirildi') : ((r && r.hata) || 'Etkinleştirilemedi'));
+          ayarYenile().then(ayarlarPaneli);
+        });
+      }
     });
     var kilit = $('#a-kilit');
     if (kilit) kilit.addEventListener('click', function () {
@@ -811,6 +1043,7 @@
     var v = zarf ? zarf.veri : null;
     if (ad === 'kilitlendi') {
       S.kayitlar = [];
+      S.dosyalar = [];
       S.gosterildi = {};
       panelKapat();
       kilitBasla();
@@ -832,6 +1065,30 @@
       guncellemeZorla();
     } else if (ad === 'dosyaKaydedildi') {
       toast(v && v.ok ? (v.mesaj || 'Yedek kaydedildi') : ((v && v.hata) || 'Kaydedilemedi'));
+    } else if (ad === 'dosyalarEklendi') {
+      if (v && v.ok) {
+        var eklenen = (v.liste && v.liste.length) ? v.liste.length : 0;
+        toast(eklenen > 0 ? (eklenen + ' dosya kasaya eklendi') : (v.mesaj || 'Dosya eklendi'));
+        S.bolum = 'dosya';
+        bolumCiz();
+        dosyalariYukle();
+      } else {
+        toast((v && v.hata) || 'Dosya eklenemedi');
+      }
+    } else if (ad === 'dosyaAcildi') {
+      if (v && !v.ok) toast(v.hata || 'Dosya açılamadı');
+    } else if (ad === 'dosyaDisaAktarildi') {
+      toast(v && v.ok ? (v.mesaj || 'Dışa aktarıldı') : ((v && v.hata) || 'Dışa aktarılamadı'));
+    } else if (ad === 'yedekYuklendi') {
+      if (!v || !v.ok) { toast((v && v.hata) || 'Yedek yüklenemedi'); return; }
+      S.kayitlar = [];
+      S.dosyalar = [];
+      panelKapat();
+      toast(v.mesaj || 'Tam yedek yüklendi');
+      kilitBasla();
+      biyoDurumYenile();
+      var gp2 = $('#g-parola');
+      if (gp2) gp2.value = '';
     } else if (ad === 'dosyaIcerik') {
       if (!v || !v.ok) return toast((v && v.hata) || 'Dosya okunamadı');
       cagir('yedekYukle', { a: v.icerik }).then(function (r) {
@@ -840,6 +1097,7 @@
         panelKapat();
         toast(r.mesaj || 'Yedek yüklendi');
         kilitBasla();
+        biyoDurumYenile();
         var gp = $('#g-parola');
         if (gp) gp.value = '';
       });
@@ -885,6 +1143,7 @@
         kurulumBasla();
       } else {
         kilitBasla();
+        biyoDurumYenile();
       }
       guncellemeDene(true);
     });

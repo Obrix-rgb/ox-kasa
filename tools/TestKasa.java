@@ -26,6 +26,8 @@ public final class TestKasa {
         testUretici();
         System.out.println("== Kasa ==");
         testKasa();
+        System.out.println("== Dosyalar (şifreli dosya deposu) ==");
+        testDosyalar();
         System.out.println();
         System.out.println("SONUC: " + gecen + "/" + (gecen + kalan));
         if (kalan > 0) System.exit(1);
@@ -131,6 +133,136 @@ public final class TestKasa {
         ok(Uretici.zayifParola("abcd1234"), "abcd1234 zayıf (sıralı)");
         ok(!Uretici.zayifParola(p), "üretilen parola güçlü sayılıyor");
         ok(Uretici.entropi(p) > 100, "24 karakter entropi > 100 bit");
+    }
+
+    static byte[] rastgeleBayt(int n, long tohum) {
+        byte[] b = new byte[n];
+        java.util.Random r = new java.util.Random(tohum);
+        r.nextBytes(b);
+        return b;
+    }
+
+    static byte[] hepsi(java.io.InputStream in) throws Exception {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[65536];
+        int r;
+        while ((r = in.read(b)) > 0) bo.write(b, 0, r);
+        in.close();
+        return bo.toByteArray();
+    }
+
+    static void testDosyalar() throws Exception {
+        File dizin = new File("/tmp/oxkasa-test-" + System.nanoTime());
+        dizin.mkdirs();
+        Kasa k = new Kasa(dizin);
+        Map<String, Object> kur = k.kur("dosya-parola-123");
+        ok(Json.alBool(kur, "ok", false), "kasa kuruldu (dosya testi)");
+
+        // 2.5 MB → 3 parça
+        byte[] foto = rastgeleBayt(2 * 1024 * 1024 + 512 * 1024, 42);
+        Map<String, Object> e1 = k.dosyaEkle(new java.io.ByteArrayInputStream(foto), "tatil fotoğrafı.jpg", "image/jpeg");
+        ok(Json.alBool(e1, "ok", false), "fotoğraf eklendi");
+        Map<String, Object> m1 = Json.alNesne(e1, "dosya");
+        String id1 = Json.al(m1, "id", "");
+        ok(DosyaDepo.idGecerli(id1), "dosya kimliği 16 haneli hex");
+        ok(Json.alSayi(m1, "boyut", 0) == foto.length, "meta boyut doğru");
+        ok(Kripto.hex(Kripto.sha256(foto)).equals(Json.al(m1, "sha256", "")), "meta sha256 doğru");
+        ok(DosyaDepo.idGecerli(id1) && new File(new File(dizin, "dosyalar"), id1 + ".oxf").isFile(), ".oxf dosyası yazıldı");
+
+        // düz metin sızıntısı yok (ilk 4 KB'lık parça deseni diskte bulunmamalı)
+        byte[] disk = java.nio.file.Files.readAllBytes(new File(new File(dizin, "dosyalar"), id1 + ".oxf").toPath());
+        String diskMetin = new String(disk, "ISO-8859-1");
+        String acikMetin = new String(foto, 0, 4096, "ISO-8859-1");
+        ok(diskMetin.indexOf(acikMetin) < 0, "dosya içeriği diskte düz metin değil");
+        ok(diskMetin.indexOf("tatil") < 0, "dosya adı diskte düz metin değil");
+
+        // akışla geri oku
+        byte[] geri = hepsi(k.dosyaAkis(id1));
+        ok(java.util.Arrays.equals(foto, geri), "dosya akışla birebir geri okundu (3 parça)");
+
+        // dosyaCoz (OutputStream)
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        k.dosyaCoz(id1, bo);
+        ok(java.util.Arrays.equals(foto, bo.toByteArray()), "dosyaCoz birebir aynı");
+
+        // ikinci dosya (küçük, tek parça, farklı mime)
+        byte[] video = rastgeleBayt(3000, 7);
+        Map<String, Object> e2 = k.dosyaEkle(new java.io.ByteArrayInputStream(video), "kayıt.mp4", "video/mp4");
+        String id2 = Json.al(Json.alNesne(e2, "dosya"), "id", "");
+        ok(Json.alBool(e2, "ok", false) && !id2.equals(id1), "ikinci dosya (video) eklendi");
+        ok(Json.alDizi(k.dosyalar(), "liste").size() == 2, "dosyalar listesi 2 kayıt");
+        ok(k.dosyaMeta("0000000000000000") == null, "olmayan dosya meta null");
+        ok(k.dosyaAkis("olmayan") == null, "geçersiz id akış null");
+
+        // kurcalama: .oxf içinde bir baytı çevir → okuma başarısız
+        File f1 = new File(new File(dizin, "dosyalar"), id1 + ".oxf");
+        byte[] bozuk = java.nio.file.Files.readAllBytes(f1.toPath());
+        bozuk[bozuk.length - 5] ^= 0x01;
+        java.nio.file.Files.write(f1.toPath(), bozuk);
+        boolean yakaladi = false;
+        try {
+            hepsi(k.dosyaAkis(id1));
+        } catch (Exception ex) {
+            yakaladi = true;
+        }
+        ok(yakaladi, "kurcalanmış dosya parçası reddedildi");
+
+        // eksik dosya: başlıktaki toplam korunurken dosya kısaltılır → hata
+        byte[] tam = java.nio.file.Files.readAllBytes(f1.toPath());
+        java.nio.file.Files.write(f1.toPath(), java.util.Arrays.copyOf(tam, tam.length / 2));
+        boolean eksikYakaladi = false;
+        try {
+            hepsi(k.dosyaAkis(id1));
+        } catch (Exception ex) {
+            eksikYakaladi = true;
+        }
+        ok(eksikYakaladi, "eksik (kesilmiş) dosya reddedildi");
+
+        // silme
+        Map<String, Object> sil = k.dosyaSil(id1);
+        ok(Json.alBool(sil, "ok", false), "dosya silindi");
+        ok(!f1.exists() && Json.alDizi(k.dosyalar(), "liste").size() == 1, "silinen dosyanın .oxf'i ve meta kaydı gitti");
+        ok(!Json.alBool(k.dosyaSil(id1), "ok", true), "olmayan dosya silme reddedildi");
+
+        // ---- tam yedek (zip) ----
+        Map<String, Object> ty = k.tamYedekZip();
+        ok(Json.alBool(ty, "ok", false), "tam yedek zip oluşturuldu");
+        File zip = new File(Json.al(ty, "dosya", ""));
+        ok(zip.isFile() && zip.length() > 1000, "zip dosyası var");
+        k.kilit();
+        // her şeyi sil, sonra zip'ten geri yükle
+        File dd = new File(dizin, "dosyalar");
+        File[] l = dd.listFiles();
+        if (l != null) for (File x : l) x.delete();
+        new File(dizin, Kasa.DOSYA_ADI).delete();
+        new File(dizin, Kasa.DOSYA_ADI + ".bak").delete();
+        ok(!k.kurulu(), "geri yükleme öncesi kasa yok");
+        Map<String, Object> tyy = k.tamYedekYukle(zip);
+        ok(Json.alBool(tyy, "ok", false), "tam yedek geri yüklendi");
+        ok(k.kurulu() && k.kilitli(), "geri yükleme sonrası kasa kilitli");
+        ok(Json.alBool(k.ac("dosya-parola-123"), "ok", false), "tam yedek sonrası parola ile açılıyor");
+        ok(Json.alDizi(k.dosyalar(), "liste").size() == 1, "dosya meta kaydı geri geldi");
+        byte[] geri2 = hepsi(k.dosyaAkis(id2));
+        ok(java.util.Arrays.equals(video, geri2), "dosya içeriği zip'ten birebir geri geldi");
+
+        // ---- parmak izi DEK yolu ----
+        byte[] d = k.biyoIcinDek();
+        ok(d != null && d.length == 32, "biyoIcinDek 32 bayt");
+        k.kilit();
+        ok(k.biyoIcinDek() == null, "kilitliyken biyoIcinDek null");
+        byte[] yanlis = d.clone();
+        yanlis[0] ^= 0x01;
+        ok(!Json.alBool(k.biyoIleAc(yanlis), "ok", true), "yanlış DEK ile açma reddedildi");
+        ok(k.kilitli(), "yanlış DEK sonrası kilitli kalındı");
+        Map<String, Object> bac = k.biyoIleAc(d);
+        ok(Json.alBool(bac, "ok", false) && !k.kilitli(), "doğru DEK ile açıldı (parmak izi yolu)");
+        ok(Json.alDizi(k.kayitlar(), "liste").size() == 0, "kayıt listesi erişilebilir");
+
+        // kasa silme dosyaları da siler
+        Map<String, Object> ks = k.sil("dosya-parola-123");
+        ok(Json.alBool(ks, "ok", false), "kasa silindi (dosyalar)");
+        File[] kalan = new File(dizin, "dosyalar").listFiles();
+        ok(kalan == null || kalan.length == 0, "kasa silinince dosya deposu boşaltıldı");
     }
 
     static void testKasa() throws Exception {

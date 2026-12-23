@@ -17,9 +17,19 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import android.content.ClipData;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
@@ -37,6 +47,8 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
 
     private static volatile String bekleyenKayitIcerik;
     private static volatile String bekleyenKayitAd;
+    private static volatile File bekleyenKayitDosya;
+    private static volatile String bekleyenDisariId;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -48,6 +60,8 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         getWindow().setStatusBarColor(0xFF07120F);
         getWindow().setNavigationBarColor(0xFF07120F);
+
+        DosyaProvider.acikTemizle(this);
 
         final Kasa kasa = Kasa.al(this);
         kopru = new Kopru(this, kasa, this);
@@ -134,11 +148,19 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
     }
 
     // ------------------------------------------------------------ kilit
+    public static void geciciTemizle(Context c) {
+        try {
+            DosyaProvider.acikTemizle(c);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void kilitle(String sebep) {
         try {
             Kasa.al(this).kilit();
         } catch (Throwable ignored) {
         }
+        geciciTemizle(this);
         if (kopru != null) kopru.olay("kilitlendi", sebep == null ? "" : sebep);
     }
 
@@ -243,12 +265,26 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                 });
     }
 
+    // ------------------------------------------------------------ parmak izi
+    public static Map<String, Object> biyoEtkinlestir() {
+        MainActivity a = acik.get();
+        if (a == null) return Biyo.hata("Uygulama açık değil");
+        return Biyo.etkinlestir(a, Kasa.al(a));
+    }
+
+    public static Map<String, Object> biyoAc() {
+        MainActivity a = acik.get();
+        if (a == null) return Biyo.hata("Uygulama açık değil");
+        return Biyo.ac(a, Kasa.al(a));
+    }
+
     // ------------------------------------------------------------ dosya kaydet / aç
     public static Map<String, Object> dosyaKaydetBaslat(String icerik, String ad) {
         MainActivity a = acik.get();
         if (a == null) return Kasa.hata("Uygulama açık değil");
         if (icerik == null || icerik.isEmpty()) return Kasa.hata("Kaydedilecek içerik yok");
         bekleyenKayitIcerik = icerik;
+        bekleyenKayitDosya = null;
         bekleyenKayitAd = (ad == null || ad.isEmpty()) ? "OX-Kasa-yedek.oxkasa" : ad;
         a.runOnUiThread(new Runnable() {
             @Override
@@ -293,16 +329,32 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         if (istek == 100 && sonuc == RESULT_OK && veri != null && veri.getData() != null) {
             final Uri uri = veri.getData();
             final String icerik = bekleyenKayitIcerik;
+            final File zip = bekleyenKayitDosya;
             bekleyenKayitIcerik = null;
+            bekleyenKayitDosya = null;
             new Thread(new Runnable() {
                 @Override
                 public void run() {
                     Map<String, Object> m;
-                    try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                        if (out == null) throw new IllegalStateException("akış yok");
-                        out.write((icerik == null ? "" : icerik).getBytes(StandardCharsets.UTF_8));
-                        out.flush();
-                        m = Kasa.basarili("Yedek kaydedildi");
+                    try {
+                        if (zip != null) {
+                            try (InputStream in = new FileInputStream(zip);
+                                 OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
+                                if (out == null) throw new IllegalStateException("akış yok");
+                                byte[] b = new byte[64 * 1024];
+                                int r;
+                                while ((r = in.read(b)) > 0) out.write(b, 0, r);
+                                out.flush();
+                            }
+                            m = Kasa.basarili("Tam yedek kaydedildi");
+                        } else {
+                            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                                if (out == null) throw new IllegalStateException("akış yok");
+                                out.write((icerik == null ? "" : icerik).getBytes(StandardCharsets.UTF_8));
+                                out.flush();
+                            }
+                            m = Kasa.basarili("Yedek kaydedildi");
+                        }
                     } catch (Exception e) {
                         m = Kasa.hata("Kaydedilemedi: " + e.getMessage());
                     }
@@ -315,25 +367,269 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                 @Override
                 public void run() {
                     Map<String, Object> m;
+                    File gecici = new File(getCacheDir(), "geri-yukle.tmp");
                     try (InputStream in = getContentResolver().openInputStream(uri)) {
                         if (in == null) throw new IllegalStateException("akış yok");
-                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-                        byte[] b = new byte[65536];
-                        int r;
-                        int toplam = 0;
-                        while ((r = in.read(b)) > 0) {
-                            toplam += r;
-                            if (toplam > 50 * 1024 * 1024) throw new IllegalStateException("dosya pek büyük");
-                            bo.write(b, 0, r);
+                        try (OutputStream out = new FileOutputStream(gecici)) {
+                            byte[] b = new byte[65536];
+                            int r;
+                            long toplam = 0;
+                            while ((r = in.read(b)) > 0) {
+                                toplam += r;
+                                if (toplam > 4L * 1024 * 1024 * 1024) throw new IllegalStateException("dosya pek büyük");
+                                out.write(b, 0, r);
+                            }
                         }
-                        m = Kasa.basarili("");
-                        m.put("icerik", new String(bo.toByteArray(), StandardCharsets.UTF_8));
                     } catch (Exception e) {
-                        m = Kasa.hata("Dosya okunamadı: " + e.getMessage());
+                        gecici.delete();
+                        if (kopru != null) kopru.olay("dosyaIcerik", Kasa.hata("Dosya okunamadı: " + e.getMessage()));
+                        return;
                     }
-                    if (kopru != null) kopru.olay("dosyaIcerik", m);
+                    try {
+                        byte[] ilk = new byte[2];
+                        try (InputStream in = new FileInputStream(gecici)) {
+                            //noinspection ResultOfMethodCallIgnored
+                            in.read(ilk);
+                        }
+                        boolean zipMi = ilk[0] == 'P' && ilk[1] == 'K';
+                        if (zipMi) {
+                            Map<String, Object> r = Kasa.al(MainActivity.this).tamYedekYukle(gecici);
+                            if (Json.alBool(r, "ok", false)) {
+                                geciciTemizle(MainActivity.this);
+                            }
+                            if (kopru != null) kopru.olay("yedekYuklendi", r);
+                        } else {
+                            if (gecici.length() > 50L * 1024 * 1024) throw new IllegalStateException("dosya pek büyük");
+                            m = Kasa.basarili("");
+                            m.put("icerik", new String(java.nio.file.Files.readAllBytes(gecici.toPath()),
+                                    StandardCharsets.UTF_8));
+                            if (kopru != null) kopru.olay("dosyaIcerik", m);
+                        }
+                    } catch (Exception e) {
+                        if (kopru != null) kopru.olay("yedekYuklendi", Kasa.hata("Yedek yüklenemedi: " + e.getMessage()));
+                    } finally {
+                        gecici.delete();
+                    }
                 }
             }, "oxkasa-ac").start();
+        } else if (istek == 102 && sonuc == RESULT_OK && veri != null) {
+            final List<Uri> uriler = new ArrayList<>();
+            ClipData cd = veri.getClipData();
+            if (cd != null) {
+                for (int i = 0; i < cd.getItemCount(); i++) {
+                    if (cd.getItemAt(i) != null && cd.getItemAt(i).getUri() != null) uriler.add(cd.getItemAt(i).getUri());
+                }
+            } else if (veri.getData() != null) {
+                uriler.add(veri.getData());
+            }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    Map<String, Object> sonuc = Kasa.basarili("");
+                    List<Object> eklenen = new ArrayList<>();
+                    String ilkHata = null;
+                    Kasa kasa = Kasa.al(MainActivity.this);
+                    for (Uri u : uriler) {
+                        InputStream in = null;
+                        try {
+                            String ad = dosyaAdi(u);
+                            String mime = getContentResolver().getType(u);
+                            in = getContentResolver().openInputStream(u);
+                            if (in == null) throw new IllegalStateException("akış yok");
+                            Map<String, Object> r = kasa.dosyaEkle(in, ad, mime);
+                            if (Json.alBool(r, "ok", false)) {
+                                eklenen.add(Json.alNesne(r, "dosya"));
+                            } else if (ilkHata == null) {
+                                ilkHata = Json.al(r, "hata", "Dosya eklenemedi");
+                            }
+                        } catch (Exception e) {
+                            if (ilkHata == null) ilkHata = e.getMessage() == null ? "Dosya eklenemedi" : e.getMessage();
+                        } finally {
+                            try {
+                                if (in != null) in.close();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                    sonuc.put("liste", eklenen);
+                    if (eklenen.isEmpty() && ilkHata != null) {
+                        sonuc = Kasa.hata(ilkHata);
+                    }
+                    if (kopru != null) kopru.olay("dosyalarEklendi", sonuc);
+                }
+            }, "oxkasa-dosya-ekle").start();
+        } else if (istek == 103 && sonuc == RESULT_OK && veri != null && veri.getData() != null) {
+            final Uri uri = veri.getData();
+            final String id = bekleyenDisariId;
+            bekleyenDisariId = null;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    Map<String, Object> m;
+                    try (OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
+                        if (out == null) throw new IllegalStateException("akış yok");
+                        Kasa.al(MainActivity.this).dosyaCoz(id, out);
+                        out.flush();
+                        m = Kasa.basarili("Dosya dışa aktarıldı");
+                    } catch (Exception e) {
+                        m = Kasa.hata("Dışa aktarılamadı: " + e.getMessage());
+                    }
+                    if (kopru != null) kopru.olay("dosyaDisaAktarildi", m);
+                }
+            }, "oxkasa-disari").start();
         }
+    }
+
+    // ------------------------------------------------------------ dosyalar (her tür)
+    private String dosyaAdi(Uri uri) {
+        String ad = null;
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (i >= 0) ad = c.getString(i);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (ad == null || ad.trim().isEmpty()) ad = "dosya";
+        return ad;
+    }
+
+    /** Dosya seçici: her tür, çoklu seçim. Sonuç "dosyalarEklendi" olayıyla gelir. */
+    public static Map<String, Object> dosyaSecBaslat() {
+        final MainActivity a = acik.get();
+        if (a == null) return Kasa.hata("Uygulama açık değil");
+        if (Kasa.al(a).kilitli()) return Kasa.hata("Kasa kilitli");
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    a.startActivityForResult(i, 102);
+                } catch (Exception e) {
+                    if (a.kopru != null) a.kopru.olay("dosyalarEklendi", Kasa.hata("Dosya seçici açılamadı"));
+                }
+            }
+        });
+        return Kasa.basarili("Dosya seçici açıldı");
+    }
+
+    private static String guvenliAd(String ad) {
+        String s = ad == null ? "dosya" : ad.replaceAll("[^\\p{L}\\p{N}._-]", "_");
+        if (s.length() > 80) {
+            int nokta = s.lastIndexOf('.');
+            String uz = (nokta > 0 && s.length() - nokta <= 10) ? s.substring(nokta) : "";
+            s = s.substring(0, 80 - uz.length()) + uz;
+        }
+        return s;
+    }
+
+    /** Dosyayı geçici olarak çözüp sistemde "Aç" ile açar (video, PDF, belge…). */
+    public static Map<String, Object> dosyaAcBaslat(final String id) {
+        final MainActivity a = acik.get();
+        if (a == null) return Kasa.hata("Uygulama açık değil");
+        final Kasa kasa = Kasa.al(a);
+        if (kasa.kilitli()) return Kasa.hata("Kasa kilitli");
+        final Map<String, Object> meta = kasa.dosyaMeta(id);
+        if (meta == null) return Kasa.hata("Dosya bulunamadı");
+        final String mime = Json.al(meta, "mime", "application/octet-stream");
+        final String ad = guvenliAd(Json.al(meta, "ad", "dosya"));
+        Map<String, Object> m;
+        try {
+            File dizin = DosyaProvider.acikDizin(a);
+            if (!dizin.exists()) dizin.mkdirs();
+            File hedef = new File(dizin, id + "_" + ad);
+            try (OutputStream out = new FileOutputStream(hedef)) {
+                kasa.dosyaCoz(id, out);
+            }
+            final Uri u = Uri.parse("content://" + DosyaProvider.YETKI + "/" + Uri.encode(hedef.getName()));
+            a.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent i = new Intent(Intent.ACTION_VIEW);
+                        i.setDataAndType(u, mime);
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        a.startActivity(i);
+                        if (a.kopru != null) a.kopru.olay("dosyaAcildi", Kasa.basarili("Dosya açıldı"));
+                    } catch (Exception e) {
+                        if (a.kopru != null) a.kopru.olay("dosyaAcildi", Kasa.hata("Bu dosyayı açabilecek uygulama yok"));
+                    }
+                }
+            });
+            m = Kasa.basarili("Dosya açılıyor");
+        } catch (Exception e) {
+            m = Kasa.hata("Dosya açılamadı: " + e.getMessage());
+        }
+        return m;
+    }
+
+    /** Dosyayı kullanıcının seçtiği yere şifresini çözerek dışa aktarır. */
+    public static Map<String, Object> dosyaDisariAktarBaslat(final String id) {
+        final MainActivity a = acik.get();
+        if (a == null) return Kasa.hata("Uygulama açık değil");
+        final Kasa kasa = Kasa.al(a);
+        if (kasa.kilitli()) return Kasa.hata("Kasa kilitli");
+        Map<String, Object> meta = kasa.dosyaMeta(id);
+        if (meta == null) return Kasa.hata("Dosya bulunamadı");
+        bekleyenDisariId = id;
+        final String ad = Json.al(meta, "ad", "dosya");
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/octet-stream");
+                    i.putExtra(Intent.EXTRA_TITLE, ad);
+                    a.startActivityForResult(i, 103);
+                } catch (Exception e) {
+                    if (a.kopru != null) a.kopru.olay("dosyaDisaAktarildi", Kasa.hata("Kaydetme ekranı açılamadı"));
+                }
+            }
+        });
+        return Kasa.basarili("Kaydetme ekranı açıldı");
+    }
+
+    /** Tam yedek (kasa + dosyalar) zip'ini oluşturup kaydetme ekranını açar. */
+    public static Map<String, Object> tamYedekKaydetBaslat() {
+        final MainActivity a = acik.get();
+        if (a == null) return Kasa.hata("Uygulama açık değil");
+        if (Kasa.al(a).kilitli()) return Kasa.hata("Kasa kilitli");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final Map<String, Object> r = Kasa.al(a).tamYedekZip();
+                if (!Json.alBool(r, "ok", false)) {
+                    final Kopru kp = a.kopru;
+                    if (kp != null) kp.olay("dosyaKaydedildi", r);
+                    return;
+                }
+                final File zip = new File(Json.al(r, "dosya", ""));
+                final String ad = Json.al(r, "ad", "OX-Kasa-tam-yedek.zip");
+                bekleyenKayitIcerik = null;
+                bekleyenKayitDosya = zip;
+                bekleyenKayitAd = ad;
+                a.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                            i.addCategory(Intent.CATEGORY_OPENABLE);
+                            i.setType("application/zip");
+                            i.putExtra(Intent.EXTRA_TITLE, ad);
+                            a.startActivityForResult(i, 100);
+                        } catch (Exception e) {
+                            if (a.kopru != null) a.kopru.olay("dosyaKaydedildi", Kasa.hata("Kaydetme ekranı açılamadı"));
+                        }
+                    }
+                });
+            }
+        }, "oxkasa-tamyedek").start();
+        return Kasa.basarili("Tam yedek hazırlanıyor…");
     }
 }
