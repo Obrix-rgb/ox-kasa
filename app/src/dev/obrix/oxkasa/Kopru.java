@@ -123,6 +123,10 @@ public final class Kopru {
                 return Biyo.kapat(ctx);
             case "biyoAc":
                 return MainActivity.biyoAc();
+            case "kasaDogrula":
+                return kasa.butunlukDenetimi();
+            case "dosyaDogrula":
+                return kasa.dosyaDogrula(s1);
             case "dosyaKaydet":
                 return MainActivity.dosyaKaydetBaslat(s1, s2);
             case "yedekAc":
@@ -183,6 +187,7 @@ public final class Kopru {
         Map<String, Object> m = Kasa.basarili("");
         m.put("kilitSn", Ayarlar.al(ctx).kilitSn());
         m.put("panoSn", Ayarlar.al(ctx).panoSn());
+        m.put("tasi", Ayarlar.al(ctx).tasi());
         Map<String, Object> b = Biyo.durum(ctx, kasa);
         m.put("biyo", Json.nesne("var", Json.alBool(b, "var", false), "etkin", Json.alBool(b, "etkin", false)));
         return m;
@@ -193,6 +198,7 @@ public final class Kopru {
         int v = (int) Json.alSayi(a, "b", 0);
         if ("kilitSn".equals(k)) Ayarlar.al(ctx).kilitSn(v);
         else if ("panoSn".equals(k)) Ayarlar.al(ctx).panoSn(v);
+        else if ("tasi".equals(k)) Ayarlar.al(ctx).tasi(Json.alBool(a, "b", true));
         else return Kasa.hata("Bilinmeyen ayar: " + k);
         return ayarOku();
     }

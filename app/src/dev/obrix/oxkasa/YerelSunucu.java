@@ -93,6 +93,13 @@ public final class YerelSunucu {
             }
             String yontem = ilk[0].toUpperCase();
             String hedef = ilk[1];
+            String aralik = null;
+            for (int i = 1; i < satirlar.length; i++) {
+                int iki = satirlar[i].indexOf(':');
+                if (iki > 0 && "range".equalsIgnoreCase(satirlar[i].substring(0, iki).trim())) {
+                    aralik = satirlar[i].substring(iki + 1).trim();
+                }
+            }
             int soru = hedef.indexOf('?');
             if (soru >= 0) hedef = hedef.substring(0, soru);
             String onEk = "/" + jeton;
@@ -106,7 +113,7 @@ public final class YerelSunucu {
                 return;
             }
             if (yol.startsWith("m/")) {
-                dosyaSun(cikis, yol.substring(2), yontem);
+                dosyaSun(cikis, yol.substring(2), yontem, aralik);
                 return;
             }
             if (yol.isEmpty()) yol = "ui/index.html";
@@ -126,8 +133,8 @@ public final class YerelSunucu {
         }
     }
 
-    /** Şifreli dosya deposundan şifresini çözerek gönderir: /<jeton>/m/<dosyaId> */
-    private void dosyaSun(OutputStream cikis, String id, String yontem) throws IOException {
+    /** Şifreli dosya deposundan şifresini çözerek gönderir: /<jeton>/m/<dosyaId> (Range destekli). */
+    private void dosyaSun(OutputStream cikis, String id, String yontem, String aralik) throws IOException {
         if (!DosyaDepo.idGecerli(id)) {
             yaz(cikis, "400 Bad Request", "text/plain", new byte[0]);
             return;
@@ -137,24 +144,80 @@ public final class YerelSunucu {
             yaz(cikis, "404 Not Found", "text/plain", "yok".getBytes(StandardCharsets.UTF_8));
             return;
         }
-        InputStream in = kasa.dosyaAkis(id);
-        if (in == null) {
-            yaz(cikis, "404 Not Found", "text/plain", "yok".getBytes(StandardCharsets.UTF_8));
-            return;
-        }
         long boyut = Json.alSayi(meta, "boyut", 0);
         String mime = Json.al(meta, "mime", "application/octet-stream");
-        cikis.write(("HTTP/1.1 200 OK\r\nContent-Type: " + mime + "\r\nContent-Length: " + boyut
-                + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")
-                .getBytes(StandardCharsets.UTF_8));
-        if (!"HEAD".equals(yontem)) {
-            try (InputStream k = in) {
-                byte[] b = new byte[64 * 1024];
-                int r;
-                while ((r = k.read(b)) > 0) cikis.write(b, 0, r);
+
+        long bas = 0L;
+        long bit = boyut - 1L;
+        boolean parcali = false;
+        if (aralik != null && aralik.toLowerCase().startsWith("bytes=")) {
+            String r = aralik.substring(6).trim();
+            int virgul = r.indexOf(',');
+            if (virgul >= 0) r = r.substring(0, virgul).trim();
+            int tire = r.indexOf('-');
+            if (tire >= 0) {
+                String a = r.substring(0, tire).trim();
+                String b = r.substring(tire + 1).trim();
+                try {
+                    if (!a.isEmpty()) {
+                        bas = Long.parseLong(a);
+                        if (!b.isEmpty()) bit = Math.min(Long.parseLong(b), boyut - 1L);
+                    } else if (!b.isEmpty()) {
+                        long son = Long.parseLong(b);
+                        if (son <= 0) {
+                            bas = 0;
+                        } else {
+                            bas = Math.max(0L, boyut - Math.min(son, boyut));
+                            bit = boyut - 1L;
+                        }
+                    }
+                    parcali = true;
+                } catch (Exception ignored) {
+                    parcali = false;
+                    bas = 0L;
+                    bit = boyut - 1L;
+                }
             }
-        } else {
-            in.close();
+            if (boyut <= 0 || bas < 0 || bas >= boyut || bit < bas) {
+                cikis.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + boyut
+                        + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                cikis.flush();
+                return;
+            }
+        }
+
+        long uzunluk = bit - bas + 1L;
+        StringBuilder h = new StringBuilder();
+        h.append("HTTP/1.1 ").append(parcali ? "206 Partial Content" : "200 OK").append("\r\n");
+        h.append("Content-Type: ").append(mime).append("\r\n");
+        h.append("Content-Length: ").append(uzunluk).append("\r\n");
+        h.append("Accept-Ranges: bytes\r\n");
+        if (parcali) {
+            h.append("Content-Range: bytes ").append(bas).append('-').append(bit).append('/').append(boyut).append("\r\n");
+        }
+        h.append("Cache-Control: no-store\r\n");
+        h.append("X-Content-Type-Options: nosniff\r\n");
+        h.append("Connection: close\r\n\r\n");
+        cikis.write(h.toString().getBytes(StandardCharsets.UTF_8));
+
+        if ("HEAD".equals(yontem)) {
+            cikis.flush();
+            return;
+        }
+        InputStream akis = kasa.dosyaAkis(id, bas, bit + 1);
+        if (akis == null) {
+            cikis.flush();
+            return;
+        }
+        byte[] b = new byte[64 * 1024];
+        long kalan = uzunluk;
+        try (InputStream k = akis) {
+            while (kalan > 0) {
+                int r = k.read(b, 0, (int) Math.min(b.length, kalan));
+                if (r <= 0) break;
+                cikis.write(b, 0, r);
+                kalan -= r;
+            }
         }
         cikis.flush();
     }

@@ -142,6 +142,17 @@ public final class TestKasa {
         return b;
     }
 
+    static boolean esitAralik(byte[] tam, long bas, long son, byte[] parca) {
+        long b = Math.max(0, Math.min(bas, tam.length));
+        long s = son < 0 || son > tam.length ? tam.length : Math.max(b, son);
+        int u = (int) (s - b);
+        if (parca.length != u) return false;
+        for (int i = 0; i < u; i++) {
+            if (parca[i] != tam[(int) (b + i)]) return false;
+        }
+        return true;
+    }
+
     static byte[] hepsi(java.io.InputStream in) throws Exception {
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
         byte[] b = new byte[65536];
@@ -185,6 +196,29 @@ public final class TestKasa {
         k.dosyaCoz(id1, bo);
         ok(java.util.Arrays.equals(foto, bo.toByteArray()), "dosyaCoz birebir aynı");
 
+        // ---- aralık (Range) okuma: video oynatma / kesintisiz akış için ----
+        ok(esitAralik(foto, 0, 100, hepsi(k.dosyaAkis(id1, 0, 100))), "aralık 0..100 birebir");
+        ok(esitAralik(foto, 0, 1, hepsi(k.dosyaAkis(id1, 0, 1))), "aralık tek bayt 0..1");
+        int sinir = DosyaDepo.PARCA;
+        ok(esitAralik(foto, sinir - 10, sinir + 10, hepsi(k.dosyaAkis(id1, sinir - 10, sinir + 10))),
+                "parça sınırını kesen aralık (1 MiB ± 10) birebir");
+        ok(esitAralik(foto, sinir + 5000, sinir + 200000, hepsi(k.dosyaAkis(id1, sinir + 5000, sinir + 200000))),
+                "ikinci parçanın içinden aralık birebir");
+        ok(esitAralik(foto, 2L * sinir + 7, foto.length, hepsi(k.dosyaAkis(id1, 2L * sinir + 7, foto.length))),
+                "son parça ortasından sona kadar birebir");
+        ok(esitAralik(foto, 1L * sinir, -1, hepsi(k.dosyaAkis(id1, 1L * sinir, -1))),
+                "1 MiB'den sonuna kadar (son<0) birebir");
+        ok(hepsi(k.dosyaAkis(id1, foto.length, foto.length)).length == 0, "dosya sonunda boş aralık");
+        ok(hepsi(k.dosyaAkis(id1, foto.length + 5000, foto.length + 6000)).length == 0,
+                "dosya dışı aralık boş döner");
+
+        // ---- bütünlük ----
+        Map<String, Object> dg = k.dosyaDogrula(id1);
+        ok(Json.alBool(dg, "saglam", false), "dosyaDogrula: sağlam");
+        Map<String, Object> bu = k.butunlukDenetimi();
+        ok(Json.alBool(bu, "ok", false) && Json.alDizi(bu, "bozuk").size() == 0
+                && Json.alSayi(bu, "saglam", 0) == 1, "butunlukDenetimi: 1 sağlam, 0 bozuk");
+
         // ikinci dosya (küçük, tek parça, farklı mime)
         byte[] video = rastgeleBayt(3000, 7);
         Map<String, Object> e2 = k.dosyaEkle(new java.io.ByteArrayInputStream(video), "kayıt.mp4", "video/mp4");
@@ -193,6 +227,21 @@ public final class TestKasa {
         ok(Json.alDizi(k.dosyalar(), "liste").size() == 2, "dosyalar listesi 2 kayıt");
         ok(k.dosyaMeta("0000000000000000") == null, "olmayan dosya meta null");
         ok(k.dosyaAkis("olmayan") == null, "geçersiz id akış null");
+
+        // kurcalama tespiti bütünlük denetiminde de görünür
+        {
+            File f1b = new File(new File(dizin, "dosyalar"), id1 + ".oxf");
+            byte[] asil = java.nio.file.Files.readAllBytes(f1b.toPath());
+            byte[] bozukKopya = asil.clone();
+            bozukKopya[asil.length - 30] ^= 0x01;
+            java.nio.file.Files.write(f1b.toPath(), bozukKopya);
+            Map<String, Object> bu2 = k.butunlukDenetimi();
+            ok(Json.alDizi(bu2, "bozuk").size() == 1 && Json.alSayi(bu2, "saglam", -1) == 1
+                    && Json.al(bu2, "mesaj", "").indexOf("bozuk") >= 0,
+                    "bozulmuş dosya bütünlük denetiminde yakalanıyor");
+            ok(!Json.alBool(k.dosyaDogrula(id1), "saglam", true), "dosyaDogrula: bozuk");
+            java.nio.file.Files.write(f1b.toPath(), asil);
+        }
 
         // kurcalama: .oxf içinde bir baytı çevir → okuma başarısız
         File f1 = new File(new File(dizin, "dosyalar"), id1 + ".oxf");

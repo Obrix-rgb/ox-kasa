@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -19,6 +20,7 @@ import android.webkit.WebViewClient;
 
 import android.content.ClipData;
 import android.database.Cursor;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 
 import java.io.File;
@@ -41,6 +43,10 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
     private Kopru kopru;
     private final Handler ana = new Handler(Looper.getMainLooper());
     private volatile boolean arkaPlanda = false;
+    /** Dış akış sayacı: seçici / kaydetme / dışa aktarma sürerken otomatik kilidi geciktirir. */
+    private static volatile int disari = 0;
+    /** Dış uygulamada dosya açık (ACTION_VIEW): dönene kadar kilitlenmez. */
+    private static volatile boolean disaGoruntule = false;
     private Runnable kilitGorevi;
     private BroadcastReceiver ekranAlimi;
     private String yerelKok;
@@ -81,6 +87,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        s.setMediaPlaybackRequiresUserGesture(false);
         s.setTextZoom(100);
         s.setSafeBrowsingEnabled(false);
         web.setLongClickable(false);
@@ -157,11 +164,87 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
 
     private void kilitle(String sebep) {
         try {
-            Kasa.al(this).kilit();
+            Kasa.al(this).kilit();          // DEK ve açık kayıtlar bellekte sıfırlanır
         } catch (Throwable ignored) {
         }
-        geciciTemizle(this);
+        geciciTemizle(this);                 // eski sürümden kalan açık kopyalar
+        onbellekTemizle();                   // WebView önbelleği (çözülmüş resim/video kareleri)
+        Pano.temizle(this);                  // panoda bizim sırrımız varsa sil
         if (kopru != null) kopru.olay("kilitlendi", sebep == null ? "" : sebep);
+    }
+
+    /** Uygulama önbelleğinde çözülmüş içerik kalmasın: WebView önbelleği + artık dosyalar. */
+    private void onbellekTemizle() {
+        try {
+            final WebView w = web;
+            if (w != null) {
+                ana.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            w.clearCache(true);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            File c = getCacheDir();
+            File[] l = c.listFiles();
+            if (l != null) {
+                for (File f : l) {
+                    if (f.isDirectory()) {
+                        if ("acik".equals(f.getName())) bosaltDizin(f);
+                    } else if ("geri-yukle.tmp".equals(f.getName())) {
+                        f.delete();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void bosaltDizin(File d) {
+        File[] l = d.listFiles();
+        if (l != null) {
+            for (File f : l) {
+                if (f.isDirectory()) bosaltDizin(f);
+                f.delete();
+            }
+        }
+        d.delete();
+    }
+
+    private static void disariBasla(final MainActivity a) {
+        if (a == null) return;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                a.disari++;
+            }
+        });
+    }
+
+    private static void disariBitir(final MainActivity a) {
+        if (a == null) return;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (a.disari > 0) a.disari--;
+                a.kilitGerekirse();
+            }
+        });
+    }
+
+    private void kilitGerekirse() {
+        try {
+            if (disari == 0 && !disaGoruntule && arkaPlanda && Ayarlar.al(this).kilitSn() <= 0) {
+                kilitle("uygulamadan-cikildi");
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void kilitZamanla() {
@@ -195,8 +278,14 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
     @Override
     protected void onStop() {
         super.onStop();
-        if (!isChangingConfigurations()) {
-            arkaPlanda = true;
+        if (isChangingConfigurations()) return;
+        arkaPlanda = true;
+        // Varsayılan: uygulamadan çıkılınca HEMEN kilitle — DEK bellekten sıfırlanır,
+        // önbellek ve pano temizlenir. (Ayarlardan gecikme seçilmişse o süre sonra kilitlenir.)
+        int sn = Ayarlar.al(this).kilitSn();
+        if (sn <= 0) {
+            if (disari == 0 && !disaGoruntule) kilitle("uygulamadan-cikildi");
+        } else {
             kilitZamanla();
         }
     }
@@ -204,8 +293,15 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
     @Override
     protected void onResume() {
         super.onResume();
+        boolean geriDondu = arkaPlanda;
         arkaPlanda = false;
         kilitZamanDurdur();
+        if (disaGoruntule) {
+            disaGoruntule = false;
+            if (geriDondu && disari == 0 && Ayarlar.al(this).kilitSn() <= 0) {
+                kilitle("dis-uygulamadan-donus");
+            }
+        }
         if (Guncelleme.engel && kopru != null) {
             kopru.olay("guncellemeEngel", Json.nesne("engel", true));
         }
@@ -215,6 +311,12 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
 
     @Override
     protected void onDestroy() {
+        try {
+            Kasa.al(this).kilit();
+        } catch (Throwable ignored) {
+        }
+        geciciTemizle(this);
+        Pano.temizle(this);
         try {
             if (ekranAlimi != null) unregisterReceiver(ekranAlimi);
         } catch (Throwable ignored) {
@@ -265,17 +367,41 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                 });
     }
 
-    // ------------------------------------------------------------ parmak izi
+    // ------------------------------------------------------------ parmak izi (eşzamansız)
+    private static void biyoSonuc(final MainActivity a, final String islem, Map<String, Object> r) {
+        if (a == null) return;
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("islem", islem);
+        v.put("ok", Json.alBool(r, "ok", false));
+        v.put("mesaj", Json.al(r, "mesaj", ""));
+        v.put("hata", Json.al(r, "hata", ""));
+        v.put("mod", Json.al(r, "mod", ""));
+        final Kopru kp = a.kopru;
+        if (kp != null) kp.olay("biyoSonuc", v);
+    }
+
     public static Map<String, Object> biyoEtkinlestir() {
-        MainActivity a = acik.get();
+        final MainActivity a = acik.get();
         if (a == null) return Biyo.hata("Uygulama açık değil");
-        return Biyo.etkinlestir(a, Kasa.al(a));
+        Biyo.etkinlestirAsync(a, Kasa.al(a), new Biyo.Geri() {
+            @Override
+            public void bitti(Map<String, Object> sonuc) {
+                biyoSonuc(a, "etkinlestir", sonuc);
+            }
+        });
+        return Kasa.basarili("Parmak izi isteniyor");
     }
 
     public static Map<String, Object> biyoAc() {
-        MainActivity a = acik.get();
+        final MainActivity a = acik.get();
         if (a == null) return Biyo.hata("Uygulama açık değil");
-        return Biyo.ac(a, Kasa.al(a));
+        Biyo.acAsync(a, Kasa.al(a), new Biyo.Geri() {
+            @Override
+            public void bitti(Map<String, Object> sonuc) {
+                biyoSonuc(a, "ac", sonuc);
+            }
+        });
+        return Kasa.basarili("Parmak izi isteniyor");
     }
 
     // ------------------------------------------------------------ dosya kaydet / aç
@@ -286,6 +412,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         bekleyenKayitIcerik = icerik;
         bekleyenKayitDosya = null;
         bekleyenKayitAd = (ad == null || ad.isEmpty()) ? "OX-Kasa-yedek.oxkasa" : ad;
+        disariBasla(a);
         a.runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -296,6 +423,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                     i.putExtra(Intent.EXTRA_TITLE, bekleyenKayitAd);
                     a.startActivityForResult(i, 100);
                 } catch (Exception e) {
+                    disariBitir(a);
                     if (a.kopru != null) a.kopru.olay("dosyaKaydedildi", Kasa.hata("Kaydetme ekranı açılamadı"));
                 }
             }
@@ -304,8 +432,9 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
     }
 
     public static Map<String, Object> dosyaAcBaslat() {
-        MainActivity a = acik.get();
+        final MainActivity a = acik.get();
         if (a == null) return Kasa.hata("Uygulama açık değil");
+        disariBasla(a);
         a.runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -316,6 +445,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                     i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
                     a.startActivityForResult(i, 101);
                 } catch (Exception e) {
+                    disariBitir(a);
                     if (a.kopru != null) a.kopru.olay("dosyaIcerik", Kasa.hata("Dosya seçici açılamadı"));
                 }
             }
@@ -358,7 +488,14 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                     } catch (Exception e) {
                         m = Kasa.hata("Kaydedilemedi: " + e.getMessage());
                     }
+                    if (zip != null) {
+                        try {
+                            zip.delete();
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     if (kopru != null) kopru.olay("dosyaKaydedildi", m);
+                    disariBitir(MainActivity.this);
                 }
             }, "oxkasa-kaydet").start();
         } else if (istek == 101 && sonuc == RESULT_OK && veri != null && veri.getData() != null) {
@@ -383,6 +520,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                     } catch (Exception e) {
                         gecici.delete();
                         if (kopru != null) kopru.olay("dosyaIcerik", Kasa.hata("Dosya okunamadı: " + e.getMessage()));
+                        disariBitir(MainActivity.this);
                         return;
                     }
                     try {
@@ -409,6 +547,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                         if (kopru != null) kopru.olay("yedekYuklendi", Kasa.hata("Yedek yüklenemedi: " + e.getMessage()));
                     } finally {
                         gecici.delete();
+                        disariBitir(MainActivity.this);
                     }
                 }
             }, "oxkasa-ac").start();
@@ -427,6 +566,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                 public void run() {
                     Map<String, Object> sonuc = Kasa.basarili("");
                     List<Object> eklenen = new ArrayList<>();
+                    final List<Uri> eklenenUriler = new ArrayList<>();
                     String ilkHata = null;
                     Kasa kasa = Kasa.al(MainActivity.this);
                     for (Uri u : uriler) {
@@ -439,6 +579,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                             Map<String, Object> r = kasa.dosyaEkle(in, ad, mime);
                             if (Json.alBool(r, "ok", false)) {
                                 eklenen.add(Json.alNesne(r, "dosya"));
+                                eklenenUriler.add(u);
                             } else if (ilkHata == null) {
                                 ilkHata = Json.al(r, "hata", "Dosya eklenemedi");
                             }
@@ -456,6 +597,11 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                         sonuc = Kasa.hata(ilkHata);
                     }
                     if (kopru != null) kopru.olay("dosyalarEklendi", sonuc);
+                    // "Taşı": kasaya alınan dosyaların orijinallerini cihazdan sil (kullanıcı onayıyla)
+                    if (!eklenenUriler.isEmpty() && Ayarlar.al(MainActivity.this).tasi()) {
+                        orijinalSil(eklenenUriler);
+                    }
+                    disariBitir(MainActivity.this);
                 }
             }, "oxkasa-dosya-ekle").start();
         } else if (istek == 103 && sonuc == RESULT_OK && veri != null && veri.getData() != null) {
@@ -475,9 +621,94 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                         m = Kasa.hata("Dışa aktarılamadı: " + e.getMessage());
                     }
                     if (kopru != null) kopru.olay("dosyaDisaAktarildi", m);
+                    disariBitir(MainActivity.this);
                 }
             }, "oxkasa-disari").start();
+        } else if (istek == 104) {
+            int silinen = bekleyenSilmeDogrudan;
+            bekleyenSilmeDogrudan = 0;
+            bekleyenSilme = 0;
+            Map<String, Object> m = Kasa.basarili(silinen + " orijinal silindi");
+            m.put("silinen", silinen);
+            m.put("iptal", sonuc != RESULT_OK);
+            if (sonuc != RESULT_OK) m.put("mesaj", "Orijinaller silinmedi (kopya kasada)");
+            if (kopru != null) kopru.olay("dosyalarTasindi", m);
+            disariBitir(MainActivity.this);
+        } else if (istek >= 100 && istek <= 103 && sonuc != RESULT_OK) {
+            // seçici / kaydetme iptal edildi: bekleyen akışı bırak ve sayacı düşür
+            bekleyenKayitIcerik = null;
+            bekleyenKayitDosya = null;
+            bekleyenDisariId = null;
+            disariBitir(MainActivity.this);
         }
+    }
+
+    // ------------------------------------------------------------ "Taşı": orijinali sil
+    private static volatile int bekleyenSilme = 0;
+    private static volatile int bekleyenSilmeDogrudan = 0;
+
+    /**
+     * Kasaya alınan dosyaların orijinallerini cihazdan siler.
+     * API 30+: MediaStore öğeleri için sistem onay penceresi (MediaStore.createDeleteRequest).
+     * Diğer sağlayıcılar / eski sürümler: doğrudan silme denenir.
+     */
+    private void orijinalSil(final List<Uri> uriler) {
+        if (uriler == null || uriler.isEmpty()) return;
+        final List<Uri> medya = new ArrayList<>();
+        final List<Uri> diger = new ArrayList<>();
+        for (Uri u : uriler) {
+            String auth = u == null || u.getAuthority() == null ? "" : u.getAuthority();
+            if ("media".equals(auth)) medya.add(u);
+            else diger.add(u);
+        }
+        final int dogrudan = dogrudanSil(diger);
+        if (Build.VERSION.SDK_INT >= 30 && !medya.isEmpty()) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        android.app.PendingIntent pi = android.provider.MediaStore.createDeleteRequest(
+                                getContentResolver(), medya);
+                        bekleyenSilmeDogrudan = dogrudan;
+                        bekleyenSilme = medya.size();
+                        disari++;   // 104 akışı: sistem onay penceresi
+                        startIntentSenderForResult(pi.getIntentSender(), 104, null, 0, 0, 0);
+                    } catch (Throwable t) {
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                int silinen = dogrudan + dogrudanSil(medya);
+                                silmeSonucuBildir(silinen, uriler.size());
+                                disariBitir(MainActivity.this);
+                            }
+                        }, "oxkasa-sil").start();
+                    }
+                }
+            });
+            return;
+        }
+        int silinen = dogrudan + dogrudanSil(medya);
+        silmeSonucuBildir(silinen, uriler.size());
+    }
+
+    private int dogrudanSil(List<Uri> uriler) {
+        int n = 0;
+        for (Uri u : uriler) {
+            try {
+                if (getContentResolver().delete(u, null, null) > 0) n++;
+            } catch (Throwable ignored) {
+            }
+        }
+        return n;
+    }
+
+    private void silmeSonucuBildir(int silinen, int toplam) {
+        Map<String, Object> m = Kasa.basarili(silinen > 0
+                ? (silinen + " orijinal silindi")
+                : "Orijinaller silinemedi (kopya kasada)");
+        m.put("silinen", silinen);
+        m.put("kalan", Math.max(0, toplam - silinen));
+        if (kopru != null) kopru.olay("dosyalarTasindi", m);
     }
 
     // ------------------------------------------------------------ dosyalar (her tür)
@@ -499,6 +730,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         final MainActivity a = acik.get();
         if (a == null) return Kasa.hata("Uygulama açık değil");
         if (Kasa.al(a).kilitli()) return Kasa.hata("Kasa kilitli");
+        disariBasla(a);
         a.runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -510,6 +742,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                     i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     a.startActivityForResult(i, 102);
                 } catch (Exception e) {
+                    disariBitir(a);
                     if (a.kopru != null) a.kopru.olay("dosyalarEklendi", Kasa.hata("Dosya seçici açılamadı"));
                 }
             }
@@ -536,36 +769,26 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         final Map<String, Object> meta = kasa.dosyaMeta(id);
         if (meta == null) return Kasa.hata("Dosya bulunamadı");
         final String mime = Json.al(meta, "mime", "application/octet-stream");
-        final String ad = guvenliAd(Json.al(meta, "ad", "dosya"));
-        Map<String, Object> m;
-        try {
-            File dizin = DosyaProvider.acikDizin(a);
-            if (!dizin.exists()) dizin.mkdirs();
-            File hedef = new File(dizin, id + "_" + ad);
-            try (OutputStream out = new FileOutputStream(hedef)) {
-                kasa.dosyaCoz(id, out);
-            }
-            final Uri u = Uri.parse("content://" + DosyaProvider.YETKI + "/" + Uri.encode(hedef.getName()));
-            a.runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        Intent i = new Intent(Intent.ACTION_VIEW);
-                        i.setDataAndType(u, mime);
-                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        a.startActivity(i);
-                        if (a.kopru != null) a.kopru.olay("dosyaAcildi", Kasa.basarili("Dosya açıldı"));
-                    } catch (Exception e) {
-                        if (a.kopru != null) a.kopru.olay("dosyaAcildi", Kasa.hata("Bu dosyayı açabilecek uygulama yok"));
-                    }
+        // Diske HİÇBİR ŞEY yazılmaz: DosyaProvider boru (pipe) üzerinden parça parça çözer.
+        final Uri u = Uri.parse("content://" + DosyaProvider.YETKI + "/" + id);
+        disaGoruntule = true;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(u, mime);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    a.startActivity(i);
+                    if (a.kopru != null) a.kopru.olay("dosyaAcildi", Kasa.basarili("Dosya açıldı"));
+                } catch (Exception e) {
+                    disaGoruntule = false;
+                    if (a.kopru != null) a.kopru.olay("dosyaAcildi", Kasa.hata("Bu dosyayı açabilecek uygulama yok"));
                 }
-            });
-            m = Kasa.basarili("Dosya açılıyor");
-        } catch (Exception e) {
-            m = Kasa.hata("Dosya açılamadı: " + e.getMessage());
-        }
-        return m;
+            }
+        });
+        return Kasa.basarili("Dosya açılıyor");
     }
 
     /** Dosyayı kullanıcının seçtiği yere şifresini çözerek dışa aktarır. */
@@ -578,6 +801,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         if (meta == null) return Kasa.hata("Dosya bulunamadı");
         bekleyenDisariId = id;
         final String ad = Json.al(meta, "ad", "dosya");
+        disariBasla(a);
         a.runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -588,6 +812,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                     i.putExtra(Intent.EXTRA_TITLE, ad);
                     a.startActivityForResult(i, 103);
                 } catch (Exception e) {
+                    disariBitir(a);
                     if (a.kopru != null) a.kopru.olay("dosyaDisaAktarildi", Kasa.hata("Kaydetme ekranı açılamadı"));
                 }
             }
@@ -600,6 +825,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         final MainActivity a = acik.get();
         if (a == null) return Kasa.hata("Uygulama açık değil");
         if (Kasa.al(a).kilitli()) return Kasa.hata("Kasa kilitli");
+        disariBasla(a);
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -607,6 +833,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                 if (!Json.alBool(r, "ok", false)) {
                     final Kopru kp = a.kopru;
                     if (kp != null) kp.olay("dosyaKaydedildi", r);
+                    disariBitir(a);
                     return;
                 }
                 final File zip = new File(Json.al(r, "dosya", ""));
@@ -624,6 +851,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                             i.putExtra(Intent.EXTRA_TITLE, ad);
                             a.startActivityForResult(i, 100);
                         } catch (Exception e) {
+                            disariBitir(a);
                             if (a.kopru != null) a.kopru.olay("dosyaKaydedildi", Kasa.hata("Kaydetme ekranı açılamadı"));
                         }
                     }

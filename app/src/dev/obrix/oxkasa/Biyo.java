@@ -3,7 +3,12 @@ package dev.obrix.oxkasa;
 import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.Context;
+import android.content.DialogInterface;
+import android.hardware.fingerprint.FingerprintManager;
 import android.os.Build;
+import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
@@ -13,7 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -22,17 +27,25 @@ import javax.crypto.spec.GCMParameterSpec;
 /**
  * Parmak iziyle kilit açma.
  *
- * DEK hiçbir yerde saklanmaz: cihazın donanım destekli Android Keystore'unda, "her kullanımda
- * kullanıcı doğrulaması" isteyen (setUserAuthenticationRequired) AES-256 anahtar üretilir ve
- * DEK bu anahtarla sarılır. Parmak izi doğrulanmadan anahtar kullanılamaz → DEK çözülemez.
- * Cihaza yeni parmak izi eklenirse Android anahtarı kalıcı geçersiz kılar (parolayla açıp
- * yeniden etkinleştirmek gerekir).
+ * İki mod vardır:
+ *  - "guclu": DEK, donanım Android Keystore'undaki, her kullanımda kullanıcı doğrulaması isteyen
+ *    AES-256 anahtarla sarılır (setUserAuthenticationRequired + CryptoObject). Parmak izi
+ *    doğrulanmadan anahtar kullanılamaz. API 30+ BiometricPrompt, API 28-29 FingerprintManager.
+ *  - "zayif": Yalnız sınıf-2 (zayif) parmak izi olan cihazlarda (API 30+) CryptoObject mümkün
+ *    olmadığı için anahtar kullanıcı-doğrulaması istemez; DEK yine donanım keystore'unda sarılıdır,
+ *    açmadan önce BiometricPrompt ile parmak izi onayı uygulama tarafından istenir.
  *
- * Gereksinim: Android 9 (API 28) ve üzeri + kayıtlı parmak izi + ekran kilidi.
+ * İşlemler eşzamansızdır: geri çağrı ana iş parçacığından gelir (Kopru havuzu kilitlenmesin,
+ * JS 60 sn zaman aşımına düşmesin).
  */
 public final class Biyo {
     public static final String DOSYA = "biyo.dat";
     private static final String ALIAS = "oxkasa-biyo";
+
+    /** Sonuç: {ok, mesaj|hata, mod} */
+    public interface Geri {
+        void bitti(Map<String, Object> sonuc);
+    }
 
     private Biyo() {}
 
@@ -50,21 +63,70 @@ public final class Biyo {
         return m;
     }
 
-    // ------------------------------------------------------------ durum
-    public static boolean donanimVar(Context c) {
-        if (Build.VERSION.SDK_INT < 28) return false;
+    // ------------------------------------------------------------ yetenek / mod seçimi
+    /** Cihaz için uygun mod: "guclu", "zayif" ya da null (kullanılamaz). */
+    public static String modSec(Context c) {
+        if (Build.VERSION.SDK_INT < 28) return null;
         try {
-            if (Build.VERSION.SDK_INT >= 30) return Api30.uygun(c);
-            android.hardware.fingerprint.FingerprintManager fm =
-                    (android.hardware.fingerprint.FingerprintManager) c.getSystemService(Context.FINGERPRINT_SERVICE);
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.hardware.biometrics.BiometricManager bm =
+                        c.getSystemService(android.hardware.biometrics.BiometricManager.class);
+                KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+                if (bm == null || km == null || !km.isDeviceSecure()) return null;
+                if (bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                        == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) return "guclu";
+                if (bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                        == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) return "zayif";
+                return null;
+            }
+            FingerprintManager fm = (FingerprintManager) c.getSystemService(Context.FINGERPRINT_SERVICE);
             KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
-            return fm != null && fm.isHardwareDetected() && fm.hasEnrolledFingerprints()
-                    && km != null && km.isDeviceSecure();
+            if (fm == null || !fm.isHardwareDetected() || !fm.hasEnrolledFingerprints()) return null;
+            if (km == null || !km.isDeviceSecure()) return null;
+            return "guclu";
         } catch (Throwable e) {
-            return false;
+            return null;
         }
     }
 
+    public static boolean donanimVar(Context c) {
+        return modSec(c) != null;
+    }
+
+    /** Kullanılamıyorsa nedenini sade bir dille döndürür (tanı için). */
+    public static String sebep(Context c) {
+        if (Build.VERSION.SDK_INT < 28) return "Android 9 veya üzeri gerekli";
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.hardware.biometrics.BiometricManager bm =
+                        c.getSystemService(android.hardware.biometrics.BiometricManager.class);
+                KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+                if (km == null || !km.isDeviceSecure()) return "Ekran kilidi (desen/PIN) gerekli";
+                if (bm == null) return "Parmak izi servisi yok";
+                int r = bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK);
+                if (r == android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+                    return "Telefon ayarlarında kayıtlı parmak izi yok";
+                }
+                if (r == android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE) {
+                    return "Bu cihazda parmak izi donanımı yok";
+                }
+                if (r != android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) {
+                    return "Parmak izi şu anda kullanılamıyor (kod " + r + ")";
+                }
+                return "";
+            }
+            FingerprintManager fm = (FingerprintManager) c.getSystemService(Context.FINGERPRINT_SERVICE);
+            if (fm == null || !fm.isHardwareDetected()) return "Bu cihazda parmak izi donanımı yok";
+            if (!fm.hasEnrolledFingerprints()) return "Telefon ayarlarında kayıtlı parmak izi yok";
+            KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+            if (km == null || !km.isDeviceSecure()) return "Ekran kilidi (desen/PIN) gerekli";
+            return "";
+        } catch (Throwable e) {
+            return "Parmak izi denetimi yapılamadı";
+        }
+    }
+
+    // ------------------------------------------------------------ kayıt dosyası
     private static File dosya(Context c) {
         return new File(c.getApplicationContext().getFilesDir(), DOSYA);
     }
@@ -83,237 +145,279 @@ public final class Biyo {
         }
     }
 
-    private static void kayitYaz(Context c, String id, byte[] iv, byte[] ct) throws Exception {
-        Map<String, Object> m = Json.nesne("surum", 1, "id", id,
+    private static void kayitYaz(Context c, String mod, String id, byte[] iv, byte[] ct) throws Exception {
+        Map<String, Object> m = Json.nesne("surum", 2, "mod", mod, "id", id,
                 "iv", Kripto.b64(iv), "ct", Kripto.b64(ct));
-        File f = dosya(c);
-        java.nio.file.Files.write(f.toPath(), Json.yaz(m).getBytes(StandardCharsets.UTF_8));
+        java.nio.file.Files.write(dosya(c).toPath(), Json.yaz(m).getBytes(StandardCharsets.UTF_8));
     }
 
-    /** Kayıt bu kasaya mı ait? (kasa kimliği eşleşmeli) */
-    public static boolean etkin(Context c, Kasa kasa) {
-        Map<String, Object> k = kayitOku(c);
-        if (k == null) return false;
-        String id = kasa.baslikId();
-        return !id.isEmpty() && id.equals(Json.al(k, "id", ""));
+    private static boolean anahtarVar() {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            return ks.containsAlias(ALIAS);
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
-    public static Map<String, Object> durum(Context c, Kasa kasa) {
-        Map<String, Object> m = basarili("");
-        m.put("var", donanimVar(c));
-        boolean etkin = etkin(c, kasa);
-        m.put("etkin", etkin);
-        if (etkin) {
-            try {
-                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                ks.load(null);
-                if (!ks.containsAlias(ALIAS)) {
-                    // anahtar yok (silinmiş): kayıt geçersiz
-                    m.put("etkin", false);
-                }
-            } catch (Throwable ignored) {
+    private static void anahtarSil() {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static SecretKey anahtarAl() {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (!ks.containsAlias(ALIAS)) return null;
+            return (SecretKey) ks.getKey(ALIAS, null);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static SecretKey anahtarOlustur(String mod) throws Exception {
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        KeyGenParameterSpec.Builder b = new KeyGenParameterSpec.Builder(ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256);
+        if ("guclu".equals(mod)) {
+            b.setUserAuthenticationRequired(true);
+            b.setInvalidatedByBiometricEnrollment(true);
+            if (Build.VERSION.SDK_INT >= 30) {
+                b.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
             }
         }
+        kg.init(b.build());
+        return kg.generateKey();
+    }
+
+    // ------------------------------------------------------------ durum
+    public static Map<String, Object> durum(Context c, Kasa kasa) {
+        Map<String, Object> m = basarili("");
+        String mod = modSec(c);
+        m.put("var", mod != null);
+        m.put("sebep", mod != null ? "" : sebep(c));
+        m.put("kullanilabilirMod", mod == null ? "" : mod);
+        boolean etkin = false;
+        String kayitMod = "";
+        Map<String, Object> k = kayitOku(c);
+        if (k != null && kasa != null) {
+            String id = kasa.baslikId();
+            etkin = !id.isEmpty() && id.equals(Json.al(k, "id", ""));
+            kayitMod = Json.al(k, "mod", "guclu");
+            if (etkin && !anahtarVar()) {
+                // anahtar kaybolmuş (ör. parmak izi değişti) → kayıt geçersiz
+                try {
+                    dosya(c).delete();
+                } catch (Throwable ignored) {
+                }
+                etkin = false;
+                kayitMod = "";
+            }
+        }
+        m.put("etkin", etkin);
+        m.put("mod", etkin ? kayitMod : "");
         return m;
     }
 
-    // ------------------------------------------------------------ etkinleştir / kapat
-    /** Etkinleştirme: parmak izi doğrulanır, DEK Keystore anahtarıyla sarılıp diske yazılır. */
-    public static Map<String, Object> etkinlestir(final Activity a, final Kasa kasa) {
-        if (!donanimVar(a)) return hata("Bu cihazda kullanılabilir parmak izi yok (Android 9+ ve kayıtlı parmak izi gerekir)");
-        if (kasa.kilitli()) return hata("Kasa kilitli");
-        final byte[] dek = kasa.biyoIcinDek();
-        if (dek == null) return hata("Kasa kilitli");
-        final Map<String, Object>[] sonuc = new Map[1];
-        final CountDownLatch kilit = new CountDownLatch(1);
-        a.runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Api28.anahtarSil();
-                    SecretKey k = Api28.anahtarOlustur();
-                    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                    c.init(Cipher.ENCRYPT_MODE, k);
-                    Api28.sor(a, c, "Parmak iziyle açmayı etkinleştir", new Api28.Geri() {
-                        @Override
-                        public void bitti(boolean basarili, Cipher cipher, String mesaj) {
-                            if (!basarili) {
-                                sonuc[0] = hata(mesaj);
-                                kilit.countDown();
-                                return;
-                            }
-                            try {
-                                byte[] ct = cipher.doFinal(dek);
-                                byte[] iv = cipher.getIV();
-                                kayitYaz(a, kasa.baslikId(), iv, ct);
-                                Kripto.sifirla(ct);
-                                sonuc[0] = basarili("Parmak iziyle açma etkinleştirildi");
-                            } catch (Exception e) {
-                                sonuc[0] = hata("Parmak izi kaydedilemedi");
-                            }
-                            kilit.countDown();
-                        }
-                    });
-                } catch (Exception e) {
-                    Api28.anahtarSil();
-                    sonuc[0] = hata("Parmak izi anahtarı oluşturulamadı");
-                    kilit.countDown();
-                }
-            }
-        });
-        try {
-            if (!kilit.await(120, java.util.concurrent.TimeUnit.SECONDS)) return hata("Parmak izi doğrulaması zaman aşımına uğradı");
-        } catch (InterruptedException e) {
-            return hata("İşlem kesildi");
-        }
-        Kripto.sifirla(dek);
-        return sonuc[0] == null ? hata("Parmak izi etkinleştirilemedi") : sonuc[0];
-    }
-
-    /** Kapat: keystore anahtarı + kayıt silinir. */
     public static Map<String, Object> kapat(Context c) {
         try {
-            File f = dosya(c);
-            if (f.exists()) f.delete();
+            dosya(c).delete();
         } catch (Throwable ignored) {
         }
-        try {
-            Api28.anahtarSil();
-        } catch (Throwable ignored) {
-        }
+        anahtarSil();
         return basarili("Parmak iziyle açma kapatıldı");
     }
 
-    // ------------------------------------------------------------ kilit aç
-    public static Map<String, Object> ac(final Activity a, final Kasa kasa) {
-        if (!donanimVar(a)) return hata("Bu cihazda parmak izi kullanılamıyor");
-        final Map<String, Object> kayit = kayitOku(a);
-        if (kayit == null) return hata("Parmak iziyle açma etkin değil");
-        if (!Json.al(kayit, "id", "").equals(kasa.baslikId())) {
-            return hata("Parmak izi kaydı bu kasaya ait değil");
+    // ------------------------------------------------------------ etkinleştir (eşzamansız)
+    public static void etkinlestirAsync(final Activity a, final Kasa kasa, final Geri geri) {
+        final String mod = modSec(a);
+        if (mod == null) {
+            geri.bitti(hata("Parmak izi kullanılamıyor: " + sebep(a)));
+            return;
         }
-        final Map<String, Object>[] sonuc = new Map[1];
-        final CountDownLatch kilit = new CountDownLatch(1);
+        if (kasa == null || kasa.kilitli()) {
+            geri.bitti(hata("Kasa kilitli"));
+            return;
+        }
+        final byte[] dek = kasa.biyoIcinDek();
+        if (dek == null) {
+            geri.bitti(hata("Kasa kilitli"));
+            return;
+        }
+        final String kasaId = kasa.baslikId();
         a.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    SecretKey k = Api28.anahtarAl();
-                    if (k == null) {
-                        sonuc[0] = hata("Parmak izi anahtarı bulunamadı; ana parolayla açıp yeniden etkinleştir");
-                        kilit.countDown();
-                        return;
-                    }
-                    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                    byte[] iv = Kripto.b64c(Json.al(kayit, "iv", ""));
-                    c.init(Cipher.DECRYPT_MODE, k, new GCMParameterSpec(128, iv));
-                    Api28.sor(a, c, "Kilidi açmak için parmak izini doğrula", new Api28.Geri() {
+                    anahtarSil();
+                    final SecretKey anahtar = anahtarOlustur(mod);
+                    final Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                    cipher.init(Cipher.ENCRYPT_MODE, anahtar);
+                    Sorucu s = new Sorucu() {
                         @Override
-                        public void bitti(boolean basarili, Cipher cipher, String mesaj) {
+                        public void bitti(final boolean basarili, final Cipher c, final String mesaj) {
                             if (!basarili) {
-                                sonuc[0] = hata(mesaj);
-                                kilit.countDown();
+                                anahtarSil();
+                                Kripto.sifirla(dek);
+                                geri.bitti(hata(mesaj == null ? "Parmak izi doğrulanamadı" : mesaj));
                                 return;
                             }
-                            byte[] dek = null;
-                            try {
-                                dek = cipher.doFinal(Kripto.b64c(Json.al(kayit, "ct", "")));
-                                Map<String, Object> r = kasa.biyoIleAc(dek);
-                                if (!Json.alBool(r, "ok", false)) {
-                                    // kayıt bu kasayla eşleşmiyor → temizle
-                                    dosya(a).delete();
-                                    Api28.anahtarSil();
+                            final Cipher cc = c != null ? c : cipher;
+                            new Thread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        byte[] ct = cc.doFinal(dek);
+                                        byte[] iv = cc.getIV();
+                                        kayitYaz(a, mod, kasaId, iv, ct);
+                                        Kripto.sifirla(ct);
+                                        Map<String, Object> r = basarili("Parmak iziyle açma etkinleştirildi");
+                                        r.put("mod", mod);
+                                        geri.bitti(r);
+                                    } catch (Exception e) {
+                                        anahtarSil();
+                                        geri.bitti(hata("Parmak izi kaydedilemedi"));
+                                    } finally {
+                                        Kripto.sifirla(dek);
+                                    }
                                 }
-                                sonuc[0] = r;
-                            } catch (Exception e) {
-                                sonuc[0] = hata("Parmak iziyle açılamadı");
-                            } finally {
-                                Kripto.sifirla(dek);
-                            }
-                            kilit.countDown();
+                            }, "oxkasa-biyo-kaydet").start();
                         }
-                    });
-                } catch (KeyPermanentlyInvalidatedException e) {
-                    dosya(a).delete();
-                    Api28.anahtarSil();
-                    sonuc[0] = hata("Parmak izi kaydı değişti. Ana parolayla açıp parmak izini yeniden etkinleştir");
-                    kilit.countDown();
+                    };
+                    if ("guclu".equals(mod)) sorGuclu(a, cipher, "Parmak iziyle açmayı etkinleştir", s);
+                    else sorZayif(a, "Parmak iziyle açmayı etkinleştir", cipher, s);
                 } catch (Exception e) {
-                    dosya(a).delete();
-                    Api28.anahtarSil();
-                    sonuc[0] = hata("Parmak izi doğrulaması başlatılamadı");
-                    kilit.countDown();
+                    anahtarSil();
+                    Kripto.sifirla(dek);
+                    geri.bitti(hata("Parmak izi anahtarı oluşturulamadı: " + e.getClass().getSimpleName()));
                 }
             }
         });
-        try {
-            if (!kilit.await(120, java.util.concurrent.TimeUnit.SECONDS)) return hata("Parmak izi doğrulaması zaman aşımına uğradı");
-        } catch (InterruptedException e) {
-            return hata("İşlem kesildi");
-        }
-        return sonuc[0] == null ? hata("Parmak iziyle açılamadı") : sonuc[0];
     }
 
-    // ------------------------------------------------------------ API 28+ BiometricPrompt
-    private static final class Api28 {
-        interface Geri {
-            void bitti(boolean basarili, Cipher cipher, String mesaj);
+    // ------------------------------------------------------------ kilit aç (eşzamansız)
+    public static void acAsync(final Activity a, final Kasa kasa, final Geri geri) {
+        if (!donanimVar(a)) {
+            geri.bitti(hata("Parmak izi kullanılamıyor: " + sebep(a)));
+            return;
         }
-
-        static void anahtarSil() {
-            try {
-                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                ks.load(null);
-                if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS);
-            } catch (Throwable ignored) {
+        final Map<String, Object> kayit = kayitOku(a);
+        if (kayit == null) {
+            geri.bitti(hata("Parmak iziyle açma etkin değil"));
+            return;
+        }
+        if (kasa == null || !Json.al(kayit, "id", "").equals(kasa.baslikId())) {
+            geri.bitti(hata("Parmak izi kaydı bu kasaya ait değil"));
+            return;
+        }
+        final String mod = Json.al(kayit, "mod", "guclu");
+        final String ivB64 = Json.al(kayit, "iv", "");
+        final String ctB64 = Json.al(kayit, "ct", "");
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final SecretKey anahtar = anahtarAl();
+                    if (anahtar == null) {
+                        dosya(a).delete();
+                        geri.bitti(hata("Parmak izi anahtarı bulunamadı; ana parolayla açıp parmak izini yeniden etkinleştir"));
+                        return;
+                    }
+                    final Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                    cipher.init(Cipher.DECRYPT_MODE, anahtar,
+                            new GCMParameterSpec(128, Kripto.b64c(ivB64)));
+                    Sorucu s = new Sorucu() {
+                        @Override
+                        public void bitti(boolean basarili, Cipher c, String mesaj) {
+                            if (!basarili) {
+                                geri.bitti(hata(mesaj == null ? "Parmak izi doğrulanamadı" : mesaj));
+                                return;
+                            }
+                            final Cipher cc = c != null ? c : cipher;
+                            new Thread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    byte[] dek = null;
+                                    try {
+                                        dek = cc.doFinal(Kripto.b64c(ctB64));
+                                        Map<String, Object> r = kasa.biyoIleAc(dek);
+                                        if (!Json.alBool(r, "ok", false)) {
+                                            dosya(a).delete();
+                                            anahtarSil();
+                                        } else {
+                                            r.put("mod", mod);
+                                        }
+                                        geri.bitti(r);
+                                    } catch (Exception e) {
+                                        geri.bitti(hata("Parmak iziyle açılamadı"));
+                                    } finally {
+                                        Kripto.sifirla(dek);
+                                    }
+                                }
+                            }, "oxkasa-biyo-ac").start();
+                        }
+                    };
+                    if ("guclu".equals(mod)) sorGuclu(a, cipher, "Kilidi açmak için parmak izini doğrula", s);
+                    else sorZayif(a, "Kilidi açmak için parmak izini doğrula", cipher, s);
+                } catch (KeyPermanentlyInvalidatedException e) {
+                    dosya(a).delete();
+                    anahtarSil();
+                    geri.bitti(hata("Parmak izi kaydı değişti. Ana parolayla açıp parmak izini yeniden etkinleştir"));
+                } catch (Exception e) {
+                    dosya(a).delete();
+                    anahtarSil();
+                    geri.bitti(hata("Parmak izi başlatılamadı: " + e.getClass().getSimpleName()));
+                }
             }
-        }
+        });
+    }
 
-        static SecretKey anahtarAl() {
-            try {
-                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                ks.load(null);
-                if (!ks.containsAlias(ALIAS)) return null;
-                return (SecretKey) ks.getKey(ALIAS, null);
-            } catch (Throwable e) {
-                return null;
-            }
-        }
+    // ------------------------------------------------------------ sorucular
+    private interface Sorucu {
+        void bitti(boolean basarili, Cipher cipher, String mesaj);
+    }
 
-        static SecretKey anahtarOlustur() throws Exception {
-            KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-            KeyGenParameterSpec.Builder b = new KeyGenParameterSpec.Builder(ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .setUserAuthenticationRequired(true)
-                    .setInvalidatedByBiometricEnrollment(true);
-            kg.init(b.build());
-            return kg.generateKey();
-        }
+    /** "guclu" mod: CryptoObject ile parmak izi (API 30+ BiometricPrompt, API 28-29 FingerprintManager). */
+    private static void sorGuclu(Activity a, Cipher cipher, String altBaslik, final Sorucu s) {
+        if (Build.VERSION.SDK_INT >= 30) sorBp(a, cipher, altBaslik, s);
+        else sorFm(a, cipher, altBaslik, s);
+    }
 
-        static void sor(final Activity a, final Cipher cipher, String altBaslik, final Geri geri) {
-            final java.util.concurrent.atomic.AtomicBoolean bittiMi =
-                    new java.util.concurrent.atomic.AtomicBoolean(false);
-            android.hardware.biometrics.BiometricPrompt bp =
+    /** "zayif" mod (API 30+): CryptoObject yok; parmak izi onayı uygulama tarafından istenir. */
+    private static void sorZayif(Activity a, String altBaslik, Cipher cipher, final Sorucu s) {
+        if (Build.VERSION.SDK_INT >= 30) sorBp(a, null, altBaslik, s);
+        else s.bitti(false, null, "Bu cihazda parmak izi kullanılamıyor");
+    }
+
+    /** API 30+ framework BiometricPrompt (CryptoObject null olabilir). */
+    private static void sorBp(final Activity a, final Cipher cipher, String altBaslik, final Sorucu s) {
+        final AtomicBoolean bittiMi = new AtomicBoolean(false);
+        try {
+            final android.hardware.biometrics.BiometricPrompt bp =
                     new android.hardware.biometrics.BiometricPrompt.Builder(a)
                             .setTitle("OX Kasa")
                             .setSubtitle(altBaslik)
                             .setNegativeButton("Vazgeç", a.getMainExecutor(),
-                                    new android.content.DialogInterface.OnClickListener() {
+                                    new DialogInterface.OnClickListener() {
                                         @Override
-                                        public void onClick(android.content.DialogInterface d, int w) {
+                                        public void onClick(DialogInterface d, int w) {
                                             if (bittiMi.compareAndSet(false, true)) {
-                                                geri.bitti(false, null, "Parmak izi doğrulaması iptal edildi");
+                                                s.bitti(false, null, "Parmak izi iptal edildi");
                                             }
                                             d.dismiss();
                                         }
                                     })
                             .build();
-            bp.authenticate(new android.hardware.biometrics.BiometricPrompt.CryptoObject(cipher),
-                    null,
-                    a.getMainExecutor(),
+            android.hardware.biometrics.BiometricPrompt.AuthenticationCallback cb =
                     new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
                         @Override
                         public void onAuthenticationSucceeded(
@@ -322,46 +426,107 @@ public final class Biyo {
                             android.hardware.biometrics.BiometricPrompt.CryptoObject co =
                                     sonuc == null ? null : sonuc.getCryptoObject();
                             Cipher c = co == null ? null : co.getCipher();
-                            if (c == null) geri.bitti(false, null, "Parmak izi doğrulandı ama şifre nesnesi yok");
-                            else geri.bitti(true, c, null);
+                            if (cipher != null) {
+                                // guclu mod: şifre nesnesi mutlaka gelmeli
+                                if (c == null) {
+                                    s.bitti(false, null, "Parmak izi doğrulandı ama şifre nesnesi gelmedi");
+                                } else {
+                                    s.bitti(true, c, null);
+                                }
+                            } else {
+                                // zayif mod: şifre nesnesi yok, cipher zaten elimizde
+                                s.bitti(true, null, null);
+                            }
                         }
 
                         @Override
                         public void onAuthenticationError(int kod, CharSequence mesaj) {
                             if (!bittiMi.compareAndSet(false, true)) return;
-                            String m;
-                            if (kod == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_CANCELED
-                                    || kod == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
-                                    || kod == 13 /* BIOMETRIC_ERROR_NEGATIVE_BUTTON */) {
-                                m = "Parmak izi doğrulaması iptal edildi";
-                            } else if (kod == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT
-                                    || kod == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT) {
-                                m = "Parmak izi geçici olarak kilitlendi; ana parolayla aç";
-                            } else {
-                                m = mesaj == null ? "Parmak izi doğrulanamadı" : mesaj.toString();
-                            }
-                            geri.bitti(false, null, m);
+                            s.bitti(false, null, bpMesaji(kod, mesaj));
                         }
 
                         @Override
                         public void onAuthenticationFailed() {
                             // geçici başarısız okuma: kullanıcı yeniden deneyebilir
                         }
-                    });
+                    };
+            if (cipher != null) {
+                bp.authenticate(new android.hardware.biometrics.BiometricPrompt.CryptoObject(cipher),
+                        null, a.getMainExecutor(), cb);
+            } else {
+                bp.authenticate(null, a.getMainExecutor(), cb);
+            }
+        } catch (Throwable t) {
+            if (bittiMi.compareAndSet(false, true)) {
+                s.bitti(false, null, "Parmak izi ekranı açılamadı: " + t.getClass().getSimpleName());
+            }
         }
     }
 
-    // ------------------------------------------------------------ API 30+ BiometricManager
-    private static final class Api30 {
-        static boolean uygun(Context c) {
-            android.hardware.biometrics.BiometricManager bm =
-                    c.getSystemService(android.hardware.biometrics.BiometricManager.class);
-            if (bm == null) return false;
-            int r = bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG
-                    | android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK);
-            if (r != android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) return false;
-            KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
-            return km != null && km.isDeviceSecure();
+    private static String bpMesaji(int kod, CharSequence mesaj) {
+        if (kod == 5 || kod == 10 || kod == 13) return "Parmak izi iptal edildi";
+        if (kod == 7) return "Parmak izi geçici olarak kilitlendi; ana parolayla aç";
+        if (kod == 9) return "Parmak izi kalıcı olarak kilitlendi; ana parolayla açıp yeniden etkinleştir";
+        if (kod == 3) return "Parmak izi zaman aşımına uğradı";
+        if (kod == 11) return "Kayıtlı parmak izi yok";
+        if (kod == 12 || kod == 1) return "Parmak izi donanımı kullanılamıyor";
+        if (mesaj != null && mesaj.length() > 0) return mesaj.toString();
+        return "Parmak izi doğrulanamadı (kod " + kod + ")";
+    }
+
+    /** API 28-29: FingerprintManager + CryptoObject (framework BiometricPrompt'un bilinen hatalarını atlar). */
+    @SuppressWarnings("deprecation")
+    private static void sorFm(final Activity a, final Cipher cipher, String altBaslik, final Sorucu s) {
+        final AtomicBoolean bittiMi = new AtomicBoolean(false);
+        try {
+            FingerprintManager fm = (FingerprintManager) a.getSystemService(Context.FINGERPRINT_SERVICE);
+            if (fm == null) {
+                s.bitti(false, null, "Parmak izi servisi yok");
+                return;
+            }
+            final CancellationSignal iptal = new CancellationSignal();
+            fm.authenticate(new FingerprintManager.CryptoObject(cipher), iptal, 0,
+                    new FingerprintManager.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(FingerprintManager.AuthenticationResult sonuc) {
+                            if (!bittiMi.compareAndSet(false, true)) return;
+                            FingerprintManager.CryptoObject co = sonuc == null ? null : sonuc.getCryptoObject();
+                            Cipher c = co == null ? null : co.getCipher();
+                            if (c == null) s.bitti(false, null, "Parmak izi doğrulandı ama şifre nesnesi gelmedi");
+                            else s.bitti(true, c, null);
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int kod, CharSequence mesaj) {
+                            if (!bittiMi.compareAndSet(false, true)) return;
+                            s.bitti(false, null, fmMesaji(kod, mesaj));
+                        }
+
+                        @Override
+                        public void onAuthenticationFailed() {
+                            // yeniden denenebilir
+                        }
+
+                        @Override
+                        public void onAuthenticationHelp(int kod, CharSequence mesaj) {
+                        }
+                    }, new Handler(Looper.getMainLooper()));
+        } catch (Throwable t) {
+            if (bittiMi.compareAndSet(false, true)) {
+                s.bitti(false, null, "Parmak izi ekranı açılamadı: " + t.getClass().getSimpleName());
+            }
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String fmMesaji(int kod, CharSequence mesaj) {
+        if (kod == 5 || kod == 10) return "Parmak izi iptal edildi";
+        if (kod == 7) return "Parmak izi geçici olarak kilitlendi; ana parolayla aç";
+        if (kod == 9) return "Parmak izi kalıcı olarak kilitlendi; ana parolayla açıp yeniden etkinleştir";
+        if (kod == 3) return "Parmak izi zaman aşımına uğradı";
+        if (kod == 1) return "Parmak izi donanımı kullanılamıyor";
+        if (kod == 2) return "Parmak izi okunamadı";
+        if (mesaj != null && mesaj.length() > 0) return mesaj.toString();
+        return "Parmak izi doğrulanamadı (kod " + kod + ")";
     }
 }

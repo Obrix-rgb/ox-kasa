@@ -248,3 +248,30 @@ button.mini.genis { width: 100%; flex: none; display: block; margin-top: 8px; }
   font-size: 13.5px; z-index: 300; max-width: 88%; text-align: center;
   box-shadow: 0 10px 30px rgba(0, 0, 0, .5); border: 1px solid var(--cizgi);
 }
+
+/* ---------- tam ekran görüntüleyici ---------- */
+.goruntuleyici {
+  position: absolute; inset: 0; z-index: 120; background: #000;
+  display: flex; flex-direction: column;
+}
+.gor-ust {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  background: linear-gradient(180deg, rgba(0,0,0,.75), rgba(0,0,0,0));
+}
+.gor-orta { flex: 1; min-width: 0; }
+.gor-ad { font-size: 14px; font-weight: 650; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gor-sayi { font-size: 12px; color: #9fb3ac; }
+.gor-dgm {
+  width: 42px; height: 42px; border-radius: 12px; border: 1px solid rgba(255,255,255,.15);
+  background: rgba(20, 30, 27, .7); color: #fff; font-size: 18px; flex: 0 0 auto;
+}
+.gor-icerik {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  overflow: hidden; padding: 4px; touch-action: pan-y;
+}
+.gor-icerik img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.gor-icerik video { max-width: 100%; max-height: 100%; display: block; background: #000; }
+.gor-icerik audio { width: 92%; }
+.gor-alt { display: flex; justify-content: space-between; padding: 10px 16px 18px; }
+.gor-alt .gor-dgm { width: 56px; height: 46px; font-size: 24px; }
+.gor-not { color: #9fb3ac; font-size: 13px; text-align: center; padding: 20px; }

@@ -22,6 +22,9 @@ import java.util.Map;
  * .oxf biçimi:
  *   "OXF1" (4) | sürüm int | parçaBoyu int | açıkToplam long |
  *   parçalar: [şifreli uzunluk int][12 bayt nonce][şifreli metin + 16 bayt etiket] ...
+ *
+ * Aralık (Range) okuma: parça sınırları bilindiği için istenen bayttan başlanır; önceki
+ * parçalar şifresi çözülmeden atlanır. Video oynatma / dışa aktarma bunu kullanır.
  */
 public final class DosyaDepo {
     public static final int PARCA = 1024 * 1024;
@@ -145,8 +148,9 @@ public final class DosyaDepo {
         byte[] k = anahtar(dek, kasaId);
         try {
             ParcaAkis a = new ParcaAkis(dosya(id), k, id);
-            a.baslikOku();
             try {
+                a.baslikOku();
+                a.aralik(0, -1);
                 return akisKopyala(a, out);
             } finally {
                 a.close();
@@ -156,12 +160,24 @@ public final class DosyaDepo {
         }
     }
 
-    /** Parça parça şifre çözen akış (HTTP üzerinden gösterme / dışa aktarma için). */
+    /** Tam dosya akışı (şifresi çözülerek). */
     public InputStream akis(String id, byte[] dek, String kasaId) throws IOException {
+        return akis(id, dek, kasaId, 0, -1);
+    }
+
+    /**
+     * [bas, son] (son = -1 → dosya sonuna kadar) aralığını şifresini çözerek akan akış.
+     * Yalnız gerekli parçalar çözülür; önceki parçalar şifre çözülmeden atlanır.
+     */
+    public InputStream akis(String id, byte[] dek, String kasaId, long bas, long son) throws IOException {
         byte[] k = anahtar(dek, kasaId);
         try {
             ParcaAkis a = new ParcaAkis(dosya(id), k, id);
             a.baslikOku();
+            long toplam = a.acikToplam;
+            long b = Math.max(0, Math.min(bas, toplam));
+            long s = (son < 0 || son > toplam) ? toplam : Math.max(b, son);
+            a.aralik(b, s);
             return a;
         } catch (IOException e) {
             Kripto.sifirla(k);
@@ -191,18 +207,19 @@ public final class DosyaDepo {
         return toplam;
     }
 
-    /** Diskten sırayla parça okuyup şifresini çözen akış. */
+    /** Diskten sırayla parça okuyup şifresini çözen (aralık destekli) akış. */
     private static final class ParcaAkis extends InputStream {
         private final RandomAccessFile raf;
         private final byte[] anahtar;
         private final String id;
         private int parcaBoyu = PARCA;
         private long acikToplam;
-        private long okunan;                  // açık bayt
+        private long konum;                   // sonraki okunacak açık bayt
+        private long bitis;                   // bu akışın sonu (özel)
         private byte[] tampon = new byte[0];
         private int tamponKonum;
-        private int parcaNo;
-        private boolean bitti;
+        private int parcaNo;                  // sıradaki çözülecek parça
+        private long parcaBasKonum;           // tampondaki parçanın açık başlangıcı
         private boolean kapanmis;
 
         ParcaAkis(File f, byte[] anahtar, String id) throws IOException {
@@ -225,34 +242,60 @@ public final class DosyaDepo {
             if (acikToplam < 0) throw new IOException("Uzunluk geçersiz");
         }
 
-        private boolean sonrakiParca() throws IOException {
-            if (okunan >= acikToplam) {
-                bitti = true;
-                return false;
-            }
+        /** [bas, son) aralığına konumlanır. son -1 → sonuna kadar. */
+        void aralik(long bas, long son) throws IOException {
             if (kapanmis) throw new IOException("Akış kapandı");
-            int ctUzunluk;
-            try {
-                ctUzunluk = raf.readInt();
-            } catch (IOException e) {
-                throw new IOException("Dosya eksik (parça başlığı yok)");
+            long b = Math.max(0, Math.min(bas, acikToplam));
+            long s = (son < 0 || son > acikToplam) ? acikToplam : Math.max(b, son);
+            int hedefParca = (int) (b / parcaBoyu);
+            // önceki parçaları şifre çözmeden atla
+            while (parcaNo < hedefParca) {
+                int ctUz = parcaUzunlugu();
+                raf.seek(raf.getFilePointer() + 12L + ctUz);
+                parcaNo++;
             }
-            if (ctUzunluk < 16 || ctUzunluk > parcaBoyu + 64) throw new IOException("Parça uzunluğu geçersiz");
+            tampon = new byte[0];
+            tamponKonum = 0;
+            konum = b;
+            bitis = s;
+            if (parcaNo == hedefParca && konum < bitis) {
+                parcaCoz();
+                int ic = (int) (b - parcaBasKonum);
+                if (ic < 0 || ic > tampon.length) throw new IOException("Aralık konumu geçersiz");
+                tamponKonum = ic;
+            }
+        }
+
+        private int parcaUzunlugu() throws IOException {
+            if (raf.getFilePointer() + 4 > raf.length()) throw new IOException("Dosya eksik");
+            int ctUz = raf.readInt();
+            if (ctUz < 16 || ctUz > parcaBoyu + 64) throw new IOException("Parça uzunluğu geçersiz");
+            if (raf.getFilePointer() + 12L + ctUz > raf.length()) throw new IOException("Dosya eksik");
+            return ctUz;
+        }
+
+        /** Sıradaki parçayı okuyup şifresini çözer; tampona koyar. */
+        private boolean parcaCoz() throws IOException {
+            if (parcaBasKonum + tampon.length >= acikToplam && tampon.length > 0) return false;
+            long beklenenBas = (long) parcaNo * parcaBoyu;
+            if (beklenenBas >= acikToplam) return false;
+            int ctUz = parcaUzunlugu();
             byte[] nonce = new byte[12];
-            byte[] ct = new byte[ctUzunluk];
+            byte[] ct = new byte[ctUz];
             raf.readFully(nonce);
             raf.readFully(ct);
             byte[] acik;
             try {
                 acik = Kripto.coz(anahtar, nonce, ct, aad(id, parcaNo));
             } catch (RuntimeException e) {
-                throw new IOException("Parça doğrulanamadı");
+                throw new IOException("Parça doğrulanamadı (veri bozulmuş ya da kurcalanmış)");
             }
+            int beklenen = (int) Math.min(parcaBoyu, acikToplam - beklenenBas);
+            if (acik.length != beklenen) throw new IOException("Parça boyu tutarsız");
+            parcaBasKonum = beklenenBas;
             parcaNo++;
             tampon = acik;
             tamponKonum = 0;
-            okunan += acik.length;
-            if (okunan > acikToplam) throw new IOException("Dosya beklenenden uzun");
             return true;
         }
 
@@ -266,16 +309,22 @@ public final class DosyaDepo {
         @Override
         public int read(byte[] b, int off, int len) throws IOException {
             if (len == 0) return 0;
+            if (konum >= bitis) return -1;
             if (tamponKonum >= tampon.length) {
-                if (bitti) {
-                    if (okunan < acikToplam) throw new IOException("Dosya eksik");
+                if (!parcaCoz()) {
+                    if (konum < acikToplam && konum < bitis) throw new IOException("Dosya eksik");
                     return -1;
                 }
-                if (!sonrakiParca()) return -1;
+                // hedef parçaya atlandıysa başlangıç ofsetini uygula
+                long parcaBas = parcaBasKonum;
+                if (konum < parcaBas + tampon.length) tamponKonum = (int) (konum - parcaBas);
+                else return -1;
             }
-            int kopya = Math.min(len, tampon.length - tamponKonum);
+            int kopya = (int) Math.min(len, Math.min(tampon.length - tamponKonum, bitis - konum));
+            if (kopya <= 0) return -1;
             System.arraycopy(tampon, tamponKonum, b, off, kopya);
             tamponKonum += kopya;
+            konum += kopya;
             return kopya;
         }
 

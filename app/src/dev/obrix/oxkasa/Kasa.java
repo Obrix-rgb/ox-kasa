@@ -10,6 +10,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -378,20 +379,109 @@ public final class Kasa {
         return null;
     }
 
-    /** Bir akışı şifreleyip kasaya dosya olarak ekler (her tür: fotoğraf, video, belge…). */
+    /**
+     * Bir akışı şifreleyip kasaya dosya olarak ekler (her tür: fotoğraf, video, belge…).
+     * Yazdıktan sonra dosyayı baştan sona şifresini çözerek geri okur ve sha256'yı karşılaştırır;
+     * tutmazsa dosyayı siler (veri bozuk saklanmaz).
+     */
     public Map<String, Object> dosyaEkle(InputStream in, String ad, String mime) {
         if (kilitli) return hata("Kasa kilitli");
         if (in == null) return hata("Dosya okunamadı");
+        String id = null;
         try {
             Map<String, Object> meta = dosyaDepo().yaz(in, ad, mime, dek, baslikId());
+            id = Json.al(meta, "id", "");
+            long boyut = Json.alSayi(meta, "boyut", -1);
+            String beklenenSha = Json.al(meta, "sha256", "");
+
+            // --- geri okuma doğrulaması (meta henüz listeye eklenmedi → doğrudan depodan oku) ---
+            InputStream geri = dosyaDepo().akis(id, dek, baslikId(), 0, -1);
+            if (geri == null) throw new IOException("Doğrulama akışı açılamadı");
+            MessageDigest d = Kripto.sha();
+            long okunan = 0;
+            try {
+                byte[] b = new byte[64 * 1024];
+                int r;
+                while ((r = geri.read(b)) > 0) {
+                    d.update(b, 0, r);
+                    okunan += r;
+                }
+            } finally {
+                geri.close();
+            }
+            String geriSha = Kripto.hex(d.digest());
+            if (okunan != boyut || !geriSha.equals(beklenenSha)) {
+                dosyaDepo().sil(id);
+                return hata("Veri doğrulanamadı: dosya bozuk yazılmış olabilir, eklenmedi");
+            }
+
             dosyaListesi().add(meta);
             veriKaydet();
             Map<String, Object> r = basarili("Dosya eklendi: " + Json.al(meta, "ad", ""));
             r.put("dosya", meta);
+            r.put("dogrulandi", true);
             return r;
         } catch (Exception e) {
+            if (id != null) dosyaDepo().sil(id);
             return hata("Dosya eklenemedi: " + e.getMessage());
         }
+    }
+
+    /** Tek dosyanın bütünlüğünü denetler: şifreli parçaları çözüp sha256 ile karşılaştırır. */
+    public Map<String, Object> dosyaDogrula(String id) {
+        if (kilitli) return hata("Kasa kilitli");
+        Map<String, Object> meta = dosyaMeta(id);
+        if (meta == null) return hata("Dosya bulunamadı");
+        try {
+            InputStream geri = dosyaAkis(id);
+            if (geri == null) return hata("Dosya açılamadı");
+            MessageDigest d = Kripto.sha();
+            long okunan = 0;
+            try {
+                byte[] b = new byte[64 * 1024];
+                int r;
+                while ((r = geri.read(b)) > 0) {
+                    d.update(b, 0, r);
+                    okunan += r;
+                }
+            } finally {
+                geri.close();
+            }
+            boolean tamam = okunan == Json.alSayi(meta, "boyut", -1)
+                    && Kripto.hex(d.digest()).equals(Json.al(meta, "sha256", ""));
+            Map<String, Object> m = basarili(tamam ? "Dosya sağlam" : "Dosya bozuk");
+            m.put("saglam", tamam);
+            m.put("id", id);
+            m.put("ad", Json.al(meta, "ad", ""));
+            return m;
+        } catch (Exception e) {
+            Map<String, Object> m = hata("Dosya bozuk: " + e.getMessage());
+            m.put("saglam", false);
+            m.put("id", id);
+            m.put("ad", Json.al(meta, "ad", ""));
+            return m;
+        }
+    }
+
+    /** Bütün dosyaların bütünlüğünü denetler. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> butunlukDenetimi() {
+        if (kilitli) return hata("Kasa kilitli");
+        List<String> bozuk = new ArrayList<>();
+        int saglam = 0;
+        for (Object o : dosyaListesi()) {
+            if (!(o instanceof Map)) continue;
+            String id = Json.al((Map<String, Object>) o, "id", "");
+            Map<String, Object> r = dosyaDogrula(id);
+            if (Json.alBool(r, "saglam", false)) saglam++;
+            else bozuk.add(Json.al((Map<String, Object>) o, "ad", id));
+        }
+        Map<String, Object> m = basarili(bozuk.isEmpty()
+                ? ("Bütün dosyalar sağlam (" + saglam + ")")
+                : (bozuk.size() + " dosya bozuk"));
+        m.put("saglam", saglam);
+        m.put("bozuk", bozuk);
+        return m;
     }
 
     public Map<String, Object> dosyaSil(String id) {
@@ -418,9 +508,14 @@ public final class Kasa {
 
     /** Şifresi çözülen dosya akışı (HTTP üzerinden göstermek için). Kilitliyse null. */
     public InputStream dosyaAkis(String id) {
+        return dosyaAkis(id, 0L, -1L);
+    }
+
+    /** [bas, son) aralığının şifresi çözülen akışı; son < 0 → dosya sonuna kadar. */
+    public InputStream dosyaAkis(String id, long bas, long son) {
         if (kilitli || dosyaMeta(id) == null) return null;
         try {
-            return dosyaDepo().akis(id, dek, baslikId());
+            return dosyaDepo().akis(id, dek, baslikId(), bas, son);
         } catch (Exception e) {
             return null;
         }
@@ -593,7 +688,7 @@ public final class Kasa {
 
     // ============================================================ tam yedek (kasa + dosyalar)
     private File geciciDizin() {
-        return ctx != null ? ctx.getCacheDir() : dizin;
+        return dizin;
     }
 
     private void dosyalariTemizle() {

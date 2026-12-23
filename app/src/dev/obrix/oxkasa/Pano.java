@@ -51,4 +51,24 @@ public final class Pano {
             return false;
         }
     }
+
+    /** Bekleyen temizleme zamanlayıcısını iptal eder ve panoda bizim bıraktığımız metin varsa siler. */
+    public static void temizle(Context c) {
+        try {
+            if (bekleyen != null) {
+                H.removeCallbacks(bekleyen);
+                bekleyen = null;
+            }
+            ClipboardManager cm = (ClipboardManager) c.getApplicationContext()
+                    .getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return;
+            ClipData cd = cm.getPrimaryClip();
+            if (cd == null || cd.getItemCount() == 0) return;
+            if (cd.getDescription() != null && "OX Kasa".contentEquals(cd.getDescription().getLabel())) {
+                if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip();
+                else cm.setPrimaryClip(ClipData.newPlainText("", ""));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 }

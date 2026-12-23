@@ -132,7 +132,8 @@
       <div class="bos gizli" id="dosya-bos">
         <div class="bos-simge">📎</div>
         <div class="bos-ad">Dosya yok</div>
-        <div class="bos-alt">Fotoğraf, video, belge… her tür dosyayı<br>şifreleyip kasaya sakla.</div>
+        <div class="bos-alt">Fotoğraf, video, belge… her tür dosyayı<br>şifreleyip kasaya sakla.<br><br>
+          <span style="color:#7f978f">Eklenen dosya şifreli kopyadır; orijinali galeriden silmeyi unutma.</span></div>
       </div>
     </div>
 
@@ -161,6 +162,22 @@
   <!-- ============ KURTARMA EKRANI ============ -->
   <div id="kurtarma-katman" class="katman gizli">
     <div class="panel" id="kurtarma-panel"></div>
+  </div>
+
+  <!-- ============ TAM EKRAN GÖRÜNTÜLEYİCİ (resim / video / ses) ============ -->
+  <div id="goruntuleyici" class="goruntuleyici gizli">
+    <div class="gor-ust">
+      <button class="gor-dgm" id="gor-kapat" title="Kapat">✕</button>
+      <div class="gor-orta">
+        <div class="gor-ad" id="gor-ad"></div>
+        <div class="gor-sayi" id="gor-sayi"></div>
+      </div>
+    </div>
+    <div class="gor-icerik" id="gor-icerik"></div>
+    <div class="gor-alt">
+      <button class="gor-dgm" id="gor-onceki" title="Önceki">‹</button>
+      <button class="gor-dgm" id="gor-sonraki" title="Sonraki">›</button>
+    </div>
   </div>
 
   <!-- ============ TOAST ============ -->

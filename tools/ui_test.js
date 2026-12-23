@@ -160,16 +160,20 @@ let ENGEL = false;
 const KAYITLAR = [];
 const DOSYALAR = [];
 const BIYO = { var: true, etkin: false };
+const AYAR = { kilitSn: 0, panoSn: 30, tasi: true };
 const cagrilanlar = [];
 const cagriArg = {};
 
 const SUNUCU = {
-  durum: () => ({ ok: true, kurulu: KURULU, kilitli: KILITLI, surum: '1.1.0', surumKod: 10100,
-    ayar: { kilitSn: 60, panoSn: 30 }, engel: ENGEL }),
-  biyoDurum: () => ({ ok: true, 'var': BIYO['var'], etkin: BIYO.etkin }),
-  biyoEtkinlestir: () => { if (!BIYO['var']) return { ok: false, hata: 'yok' }; BIYO.etkin = true; return { ok: true, mesaj: 'Parmak iziyle açma etkinleştirildi' }; },
+  durum: () => ({ ok: true, kurulu: KURULU, kilitli: KILITLI, surum: '1.2.0', surumKod: 10200,
+    ayar: { kilitSn: AYAR.kilitSn, panoSn: AYAR.panoSn, tasi: AYAR.tasi }, engel: ENGEL }),
+  biyoDurum: () => ({ ok: true, 'var': BIYO['var'], etkin: BIYO.etkin,
+    mod: BIYO.etkin ? 'guclu' : '', sebep: BIYO['var'] ? '' : 'Telefon ayarlarında kayıtlı parmak izi yok' }),
+  biyoEtkinlestir: () => ({ ok: true, mesaj: 'Parmak izi isteniyor' }),  // sonuç biyoSonuc olayıyla gelir
   biyoKapat: () => { BIYO.etkin = false; return { ok: true, mesaj: 'Parmak iziyle açma kapatıldı' }; },
-  biyoAc: () => { if (!BIYO.etkin) return { ok: false, hata: 'etkin değil' }; KILITLI = false; return { ok: true, mesaj: 'Kasa açıldı' }; },
+  biyoAc: () => ({ ok: true, mesaj: 'Parmak izi isteniyor' }),           // sonuç biyoSonuc olayıyla gelir
+  kasaDogrula: () => ({ ok: true, mesaj: 'Bütün dosyalar sağlam (2)', saglam: 2, bozuk: [] }),
+  dosyaDogrula: () => ({ ok: true, saglam: true, mesaj: 'Dosya sağlam' }),
   dosyalar: () => KILITLI ? { ok: false, hata: 'Kasa kilitli' } : { ok: true, liste: DOSYALAR },
   dosyaSec: () => ({ ok: true, mesaj: 'Dosya seçici açıldı' }),
   dosyaAc: () => ({ ok: true, mesaj: 'Dosya açılıyor' }),
@@ -211,8 +215,14 @@ const SUNUCU = {
   },
   totp: () => ({ ok: true, kod: '123456', kalan: 17, donem: 30, hane: 6 }),
   uret: (a) => ({ ok: true, sifre: 'Xk9!mQ2w#Lp7$Vz4@Rt8', entropi: 131 }),
-  ayarOku: () => ({ ok: true, kilitSn: 60, panoSn: 30, biyo: { 'var': BIYO['var'], etkin: BIYO.etkin } }),
-  ayarYaz: (a) => ({ ok: true, kilitSn: a.a === 'kilitSn' ? a.b : 60, panoSn: a.a === 'panoSn' ? a.b : 30 }),
+  ayarOku: () => ({ ok: true, kilitSn: AYAR.kilitSn, panoSn: AYAR.panoSn, tasi: AYAR.tasi,
+    biyo: { 'var': BIYO['var'], etkin: BIYO.etkin } }),
+  ayarYaz: (a) => {
+    if (a.a === 'kilitSn') AYAR.kilitSn = a.b;
+    else if (a.a === 'panoSn') AYAR.panoSn = a.b;
+    else if (a.a === 'tasi') AYAR.tasi = !!Number(a.b);
+    return { ok: true, kilitSn: AYAR.kilitSn, panoSn: AYAR.panoSn, tasi: AYAR.tasi };
+  },
   // (kilitSn 60 → 300 döngüsü)`
   pano: (a) => ({ ok: true, mesaj: 'Kopyalandı · ' + (a.b || 0) + ' sn sonra panodan silinecek' }),
   yedekAl: () => ({ ok: true, icerik: '{"bicim":"oxkasa"}', ad: 'OX-Kasa-yedek-test.oxkasa' }),
@@ -401,12 +411,19 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   getir('#btn-ayarlar').click();
   await bekle(40);
   ok(gizli('#katman') === false, 'ayarlar paneli açıldı');
-  ok(getir('#panel').innerHTML.indexOf('1 dk') >= 0, 'otomatik kilit değeri 60 sn → 1 dk gösteriliyor');
+  ok(getir('#panel').innerHTML.indexOf('>Hemen<') >= 0, 'çıkışta kilitleme varsayılanı “Hemen” gösteriliyor');
   getir('#a-kilit').click();
   await bekle(60);
-  ok(cagriArg.ayarYaz && cagriArg.ayarYaz.a === 'kilitSn' && cagriArg.ayarYaz.b === 300,
-     'otomatik kilit ayarı köprüye yazıldı (60 → 300)');
-  ok(getir('#panel').innerHTML.indexOf('5 dk') >= 0, 'ayar değeri döndü (300 sn → 5 dk)');
+  ok(cagriArg.ayarYaz && cagriArg.ayarYaz.a === 'kilitSn' && cagriArg.ayarYaz.b === 15,
+     'kilitleme ayarı köprüye yazıldı (Hemen → 15 sn)');
+  ok(getir('#panel').innerHTML.indexOf('15 sn') >= 0, 'ayar değeri döndü (15 sn)');
+  getir('#a-kilit').click();
+  await bekle(60);
+  ok(getir('#panel').innerHTML.indexOf('30 sn') >= 0, 'ayar döngüsü ilerledi (30 sn)');
+  AYAR.kilitSn = 0;
+  getir('#a-kilit').click();   // 30 → 60 … döngü; testte 0'a geri al
+  await bekle(40);
+  AYAR.kilitSn = 0;
   getir('#a-yedek').click();
   await bekle(80);
   ok(cagrilanlar.indexOf('yedekAl') >= 0 && cagrilanlar.indexOf('dosyaKaydet') >= 0, 'yedek al → dosyaya kaydet');
@@ -434,10 +451,31 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   await bekle(40);
   ok(getir('#panel').innerHTML.indexOf('Parmak iziyle aç') >= 0, 'ayarlarda parmak izi satırı var');
   ok(getir('#panel').innerHTML.indexOf('>Kapalı<') >= 0, 'parmak izi başta kapalı');
+  ok(getir('#panel').innerHTML.indexOf('Dosya eklerken orijinali sil') >= 0, 'ayarlarda “Taşı” seçeneği var');
+  ok(getir('#panel').innerHTML.indexOf('>Açık<') >= 0, 'taşı varsayılan olarak açık');
+  getir('#a-tasi').click();
+  await bekle(60);
+  ok(cagriArg.ayarYaz && cagriArg.ayarYaz.a === 'tasi' && cagriArg.ayarYaz.b === 0, 'taşı ayarı köprüye yazıldı (kapat)');
+  ok(AYAR.tasi === false, 'taşı ayarı kapandı');
+  getir('#a-tasi').click();
+  await bekle(60);
+  ok(AYAR.tasi === true, 'taşı ayarı yeniden açıldı');
   getir('#a-biyo-dgm').click();
-  await bekle(80);
-  ok(cagrilanlar.indexOf('biyoEtkinlestir') >= 0 && BIYO.etkin === true, 'parmak izi etkinleştirildi');
+  await bekle(60);
+  ok(cagrilanlar.indexOf('biyoEtkinlestir') >= 0, 'parmak izi etkinleştirme istendi (eşzamansız)');
+  ok(getir('#toast').textContent.indexOf('Parmak izini doğrula') >= 0, 'kullanıcıya parmak izi istemi bildirildi');
+  // sonuç olayı gelir (parmak izi doğrulandı)
+  BIYO.etkin = true;
+  sandbox.__olay({ olay: 'biyoSonuc', veri: { islem: 'etkinlestir', ok: true,
+    mesaj: 'Parmak iziyle açma etkinleştirildi', mod: 'guclu' } });
+  await bekle(120);
   ok(getir('#panel').innerHTML.indexOf('>Açık<') >= 0, 'ayar düğmesi “Açık” oldu');
+  ok(getir('#toast').textContent.indexOf('etkinleştirildi') >= 0, 'etkinleştirme bildirimi verildi');
+  // bütünlük denetimi
+  getir('#a-dogrula').click();
+  await bekle(80);
+  ok(cagrilanlar.indexOf('kasaDogrula') >= 0, 'kasa bütünlüğü denetlendi');
+  ok(getir('#toast').textContent.indexOf('sağlam') >= 0, 'bütünlük sonucu bildirildi');
   getir('#a-tamyedek').click();
   await bekle(40);
   ok(cagrilanlar.indexOf('tamYedekKaydet') >= 0, 'tam yedek (zip) köprüsü çağrıldı');
@@ -524,18 +562,25 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   ok(gizli('#ekran-kilit') === false, 'kilit ekranı açık');
   ok(gizli('#btn-biyo') === false, 'parmak izi düğmesi görünür');
   getir('#btn-biyo').click();
-  await bekle(100);
+  await bekle(60);
   ok(cagrilanlar.indexOf('biyoAc') >= 0, 'parmak izi köprüsü çağrıldı');
-  ok(gizli('#ekran-kasa') === false, 'parmak iziyle kasa açıldı');
+  ok(gizli('#ekran-kasa') === true, 'sonuç olayı gelmeden ekran değişmedi (eşzamansız)');
+  KILITLI = false;
+  sandbox.__olay({ olay: 'biyoSonuc', veri: { islem: 'ac', ok: true, mod: 'guclu' } });
+  await bekle(120);
+  ok(gizli('#ekran-kasa') === false, 'biyoSonuc olayıyla kasa açıldı');
   // parmak izi reddedilirse hata gösterilir
   sandbox.__olay({ olay: 'kilitlendi', veri: 'ekran-kapandi' });
-  await bekle(30);
+  await bekle(60);
+  sandbox.__olay({ olay: 'biyoSonuc', veri: { islem: 'ac', ok: false, hata: 'Parmak izi iptal edildi' } });
+  await bekle(60);
+  ok(gizli('#g-hata') === false && getir('#g-hata').textContent.indexOf('iptal') >= 0,
+     'parmak izi reddedilince hata gösterildi');
+  // cihazda parmak izi yoksa düğme gizlenir
   BIYO.etkin = false;
-  getir('#btn-biyo').click();
-  await bekle(60);
-  ok(gizli('#g-hata') === false, 'parmak izi reddedilince hata gösterildi');
-  await bekle(60);
-  ok(gizli('#btn-biyo') === true, 'geçersiz parmak izi ayarı düğmeyi gizledi');
+  sandbox.__olay({ olay: 'kilitlendi', veri: 'ekran-kapandi' });
+  await bekle(80);
+  ok(gizli('#btn-biyo') === true, 'etkin değilken parmak izi düğmesi gizli');
   BIYO.etkin = true;
 
   // ---------- 9) kurtarma ile açma ----------

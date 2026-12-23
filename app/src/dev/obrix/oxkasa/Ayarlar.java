@@ -17,13 +17,25 @@ public final class Ayarlar {
         return tek;
     }
 
-    /** Arka plana atıldıktan sonra kilitlenme süresi (saniye). 0 = hiç kilitlenme. Varsayılan 60. */
+    /** Arka plana atıldıktan sonra kilitlenme süresi (saniye). 0 = hemen (varsayılan). */
     public int kilitSn() {
-        return sp.getInt("kilit_sn", 60);
+        return sp.getInt("kilit_sn", 0);
     }
 
     public void kilitSn(int sn) {
         sp.edit().putInt("kilit_sn", Math.max(0, sn)).apply();
+    }
+
+    /**
+     * Dosya kasaya eklendikten sonra cihazdaki orijinali sil ("taşı").
+     * true = taşı (varsayılan), false = kopyala (orijinal yerinde kalır).
+     */
+    public boolean tasi() {
+        return sp.getBoolean("tasi", true);
+    }
+
+    public void tasi(boolean b) {
+        sp.edit().putBoolean("tasi", b).apply();
     }
 
     /** Panoya kopyalanan sırrın kaç saniye sonra temizleneceği. 0 = temizleme yok. Varsayılan 30. */

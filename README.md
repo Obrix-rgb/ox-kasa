@@ -1,7 +1,7 @@
 # OX Kasa
 
 **Sunucusuz, uçtan uca şifreli parola kasası.** Kasan bu cihazda doğar, hiçbir sunucuya
-bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.1.0** (Android 8+).
+bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.2.0** (Android 8+).
 
 - 🔐 **AES-256-GCM** (her yazımda rastgele 96 bit nonce, 128 bit etiket, AAD ile başlığa bağlı)
 - 🧂 **Argon2id** ana parola → anahtar (64 MiB, t=3, p=4; Bouncy Castle, saf Java)
@@ -51,6 +51,32 @@ Kasa dosyası `kasa.oxd` (JSON, tüm alanlar şifreli kutular):
 - Zaman aşımı/kötüye kullanım kilidi yok (hobi kullanımı; cihazın kendi şifrelemesi taban).
 - Passkey/Credential Manager entegrasyonu bu sürümde yok (yol haritası).
 - P2P/WebDAV senkron yok; yedekleme dosya ile taşınır.
+
+## 1.2.0 — "taşı", doğrulama, uygulama içi görüntüleyici, anında kilit
+
+- **Taşı (varsayılan açık)**: dosya seçilip şifrelenerek kasaya alındıktan sonra cihazdaki
+  **orijinali silinir**. API 30+ MediaStore öğeleri için sistem onay penceresi
+  (`MediaStore.createDeleteRequest`) açılır; diğer sağlayıcılar doğrudan silinir.
+  Ayarlar → "Dosya eklerken orijinali sil" (Açık/Kapalı) ile kapatılabilir.
+- **Veri bozulmaz**: `dosyaEkle` yazdıktan sonra dosyayı baştan sona çözüp SHA-256'yı
+  karşılaştırır; tutmazsa `.oxf` silinir ve ekleme reddedilir. Ayarlar → "Kasa bütünlüğünü
+  denetle" bütün dosyaları parça parça çözüp SHA-256 ile karşılaştırır, bozukları adıyla bildirir.
+- **Uygulama içi fotoğraf/video/ses görüntüleyici**: tam ekran, kaydırmalı (‹ › ve yatay çekme),
+  video `m/<id>` üzerinden **HTTP Range** ile şifre çözülerek akıtılır (parça sınırından itibaren
+  yalnız gerekli parçalar çözülür). Dış oynatıcıya çıkmadan izlenir.
+- **Açık kopya bırakmaz**: "Aç" (başka uygulama) `DosyaProvider` boru (pipe) üzerinden akıtır —
+  cache'e dosya yazılmaz. 1.1.0'dan kalan `cache/acik` dosyaları açılışta silinir.
+- **Anında kilit**: "Uygulamadan çıkınca kilitle" varsayılanı **Hemen**. Uygulamadan çıkınca
+  DEK bellekten sıfırlanır, WebView önbelleği (`clearCache`) + geçici dosyalar + pano temizlenir,
+  görüntüleyici kapatılır. Dosya seçici / dış uygulamada açma / kaydetme sürerken kilit geciktirilir
+  (sayaç + `disaGoruntule` bayrağı), akış bitince ya da geri dönünce kilitlenir.
+- **Parmak izi düzeltmeleri**: işlemler artık **eşzamansız** (köprü havuzu kilitlenmez, JS zaman
+  aşımına düşmez; sonuç `biyoSonuc` olayıyla gelir). API 30+ `BiometricPrompt`, API 28-29
+  `FingerprintManager` (framework BiometricPrompt'un bilinen hataları atlanır). Zayıf (sınıf-2)
+  sensörlü cihazlarda **"zayif" mod**: anahtar kullanıcı doğrulaması istemez ama DEK yine donanım
+  keystore'unda sarılıdır, açmadan önce BiometricPrompt onayı istenir. Ayarlarda sebep metni
+  ("Telefon ayarlarında kayıtlı parmak izi yok" vb.) gösterilir; tüm hata kodları Türkçe mesaja çevrilir.
+- Tam yedek zip'i artık `cache` yerine uygulama özel dizinine yazılır ve kaydedildikten sonra silinir.
 
 ## Dosya kasası (1.1.0)
 
@@ -118,7 +144,7 @@ app/AndroidManifest.xml
 app/src/dev/obrix/oxkasa/
   MainActivity.java   WebView + yerel sunucu + FLAG_SECURE + otomatik kilit + dosya seçici/açma
   DosyaDepo.java      şifreli dosya deposu (parçalı AES-256-GCM, .oxf)
-  DosyaProvider.java  geçici çözülmüş dosyalar için content provider (grant ile aç)
+  DosyaProvider.java  boru (pipe) ile şifre çözüp dış uygulamaya akıtan content provider
   Biyo.java           parmak izi: Android Keystore + BiometricPrompt (CryptoObject)
   Kopru.java          WebView ↔ Java köprüsü (JSON-RPC benzeri)
   Kasa.java           kasa motoru: kur/ac/kilit/kayıt/yedek/kurtarma/parola değiştir
