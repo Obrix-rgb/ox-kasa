@@ -19,7 +19,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import android.content.ClipData;
+import android.content.ContentUris;
 import android.database.Cursor;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 
@@ -597,11 +599,13 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                         sonuc = Kasa.hata(ilkHata);
                     }
                     if (kopru != null) kopru.olay("dosyalarEklendi", sonuc);
-                    // "Taşı": kasaya alınan dosyaların orijinallerini cihazdan sil (kullanıcı onayıyla)
+                    // "Taşı": kasaya alınan dosyaların orijinallerini cihazdan sil (kullanıcı onayıyla).
+                    // orijinalSil bitince disariBitir çağırır; çağırmazsak burada çağır.
                     if (!eklenenUriler.isEmpty() && Ayarlar.al(MainActivity.this).tasi()) {
                         orijinalSil(eklenenUriler);
+                    } else {
+                        disariBitir(MainActivity.this);
                     }
-                    disariBitir(MainActivity.this);
                 }
             }, "oxkasa-dosya-ekle").start();
         } else if (istek == 103 && sonuc == RESULT_OK && veri != null && veri.getData() != null) {
@@ -625,15 +629,13 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                 }
             }, "oxkasa-disari").start();
         } else if (istek == 104) {
-            int silinen = bekleyenSilmeDogrudan;
-            bekleyenSilmeDogrudan = 0;
-            bekleyenSilme = 0;
-            Map<String, Object> m = Kasa.basarili(silinen + " orijinal silindi");
-            m.put("silinen", silinen);
-            m.put("iptal", sonuc != RESULT_OK);
-            if (sonuc != RESULT_OK) m.put("mesaj", "Orijinaller silinmedi (kopya kasada)");
-            if (kopru != null) kopru.olay("dosyalarTasindi", m);
-            disariBitir(MainActivity.this);
+            final boolean onay = sonuc == RESULT_OK;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    silmeOnayBitti(onay);
+                }
+            }, "oxkasa-sil-onay").start();
         } else if (istek >= 100 && istek <= 103 && sonuc != RESULT_OK) {
             // seçici / kaydetme iptal edildi: bekleyen akışı bırak ve sayacı düşür
             bekleyenKayitIcerik = null;
@@ -643,52 +645,66 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         }
     }
 
-    // ------------------------------------------------------------ "Taşı": orijinali sil
-    private static volatile int bekleyenSilme = 0;
-    private static volatile int bekleyenSilmeDogrudan = 0;
+    // ------------------------------------------------------------ "Taşı": orijinalleri sil
+    private static final Object SILME_KILIT = new Object();
+    private static final List<Uri> SILME_URILER = new ArrayList<>();
 
     /**
-     * Kasaya alınan dosyaların orijinallerini cihazdan siler.
-     * API 30+: MediaStore öğeleri için sistem onay penceresi (MediaStore.createDeleteRequest).
-     * Diğer sağlayıcılar / eski sürümler: doğrudan silme denenir.
+     * Picker'dan gelen SAF URI'sini MediaStore URI'sine çevirir — yalnız MediaStore öğeleri
+     * (galeri fotoğraf/video/ses) sistem onay penceresiyle silinebilir.
+     *   content://media/...                        → aynen
+     *   *.media.documents/document/image%3A123     → MediaStore.getMediaUri (API 29+), yoksa docId ayrıştırma
+     *   diğer belgeler (Downloads, ExternalStorage) → null (SAF deleteDocument ile silinir)
      */
-    private void orijinalSil(final List<Uri> uriler) {
-        if (uriler == null || uriler.isEmpty()) return;
-        final List<Uri> medya = new ArrayList<>();
-        final List<Uri> diger = new ArrayList<>();
-        for (Uri u : uriler) {
-            String auth = u == null || u.getAuthority() == null ? "" : u.getAuthority();
-            if ("media".equals(auth)) medya.add(u);
-            else diger.add(u);
+    private Uri medyaUri(Uri u) {
+        if (u == null || u.getAuthority() == null) return null;
+        String auth = u.getAuthority();
+        if ("media".equals(auth)) return u;
+        if (!auth.endsWith(".media.documents") && !"com.android.providers.media.documents".equals(auth)) return null;
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                Uri m = MediaStore.getMediaUri(this, u);
+                if (m != null) return m;
+            } catch (Throwable ignored) {
+            }
         }
-        final int dogrudan = dogrudanSil(diger);
-        if (Build.VERSION.SDK_INT >= 30 && !medya.isEmpty()) {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        android.app.PendingIntent pi = android.provider.MediaStore.createDeleteRequest(
-                                getContentResolver(), medya);
-                        bekleyenSilmeDogrudan = dogrudan;
-                        bekleyenSilme = medya.size();
-                        disari++;   // 104 akışı: sistem onay penceresi
-                        startIntentSenderForResult(pi.getIntentSender(), 104, null, 0, 0, 0);
-                    } catch (Throwable t) {
-                        new Thread(new Runnable() {
-                            @Override
-                            public void run() {
-                                int silinen = dogrudan + dogrudanSil(medya);
-                                silmeSonucuBildir(silinen, uriler.size());
-                                disariBitir(MainActivity.this);
-                            }
-                        }, "oxkasa-sil").start();
-                    }
-                }
-            });
-            return;
+        try {
+            String docId = DocumentsContract.getDocumentId(u);
+            int iki = docId.indexOf(':');
+            if (iki <= 0) return null;
+            String tur = docId.substring(0, iki);
+            String id = docId.substring(iki + 1);
+            if (!id.matches("\\d+")) return null;
+            long sayi = Long.parseLong(id);
+            if ("image".equals(tur)) return ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, sayi);
+            if ("video".equals(tur)) return ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, sayi);
+            if ("audio".equals(tur)) return ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, sayi);
+        } catch (Throwable ignored) {
         }
-        int silinen = dogrudan + dogrudanSil(medya);
-        silmeSonucuBildir(silinen, uriler.size());
+        return null;
+    }
+
+    /** URI hâlâ erişilebilir mi? (silinip silinmediğini doğrulamak için) */
+    private boolean halaVar(Uri u) {
+        if (u == null) return false;
+        try (Cursor c = getContentResolver().query(u, null, null, null, null)) {
+            return c != null && c.getCount() > 0;
+        } catch (Throwable t) {
+            return false;   // erişim yok → silinmiş kabul edilir
+        }
+    }
+
+    /** SAF belgesini siler (yazma izni gerekir); olmazsa ContentResolver.delete dener. */
+    private boolean belgeSil(Uri u) {
+        try {
+            if (DocumentsContract.deleteDocument(getContentResolver(), u)) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            return getContentResolver().delete(u, null, null) > 0;
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private int dogrudanSil(List<Uri> uriler) {
@@ -702,12 +718,121 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         return n;
     }
 
-    private void silmeSonucuBildir(int silinen, int toplam) {
-        Map<String, Object> m = Kasa.basarili(silinen > 0
-                ? (silinen + " orijinal silindi")
-                : "Orijinaller silinemedi (kopya kasada)");
+    /**
+     * Kasaya alınan dosyaların orijinallerini cihazdan siler.
+     *  - Galeri medyası (MediaStore): API 30+ sistem onay penceresi (MediaStore.createDeleteRequest)
+     *  - Belge/saf dosyalar (Downloads, Internal storage…): DocumentsContract.deleteDocument (yazma izniyle)
+     *  - Sonuç her durumda URI sorgulanarak DOĞRULANIR; disariBitir bu iş bitince çağrılır.
+     */
+    private void orijinalSil(final List<Uri> uriler) {
+        if (uriler == null || uriler.isEmpty()) {
+            disariBitir(this);
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<Uri> medya = new ArrayList<>();
+                final List<Uri> belge = new ArrayList<>();
+                for (Uri u : uriler) {
+                    Uri m = medyaUri(u);
+                    if (m != null) medya.add(m);
+                    else belge.add(u);
+                }
+                belgeSilListesi(belge);
+
+                if (!medya.isEmpty() && Build.VERSION.SDK_INT >= 30) {
+                    synchronized (SILME_KILIT) {
+                        SILME_URILER.clear();
+                        SILME_URILER.addAll(uriler);
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                android.app.PendingIntent pi = MediaStore.createDeleteRequest(
+                                        getContentResolver(), medya);
+                                disari++;   // 104 akışı: sistem onay penceresi
+                                startIntentSenderForResult(pi.getIntentSender(), 104, null, 0, 0, 0);
+                            } catch (Throwable t) {
+                                // Onay penceresi kurulamadı: doğrudan silmeyi dene
+                                new Thread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        dogrudanSil(medya);
+                                        silmeSonucuBildir(uriler, false);
+                                        disariBitir(MainActivity.this);
+                                    }
+                                }, "oxkasa-sil-yedek").start();
+                            }
+                        }
+                    });
+                    return;
+                }
+                // API < 30 ya da medya yok: doğrudan sil
+                if (!medya.isEmpty()) dogrudanSil(medya);
+                silmeSonucuBildir(uriler, false);
+                disariBitir(MainActivity.this);
+            }
+        }, "oxkasa-sil").start();
+    }
+
+    private int belgeSilListesi(List<Uri> belge) {
+        int n = 0;
+        for (Uri u : belge) {
+            if (belgeSil(u)) n++;
+        }
+        return n;
+    }
+
+    /** 104 onay penceresinden dönüş: sonucu doğrula ve bildir. */
+    private void silmeOnayBitti(boolean onay) {
+        List<Uri> uriler;
+        synchronized (SILME_KILIT) {
+            uriler = new ArrayList<>(SILME_URILER);
+            SILME_URILER.clear();
+        }
+        if (uriler.isEmpty()) {
+            // süreç yeniden başlamış olabilir: bildirecek veri yok
+            disariBitir(MainActivity.this);
+            return;
+        }
+        silmeSonucuBildir(uriler, !onay);
+        disariBitir(MainActivity.this);
+    }
+
+    /** URI'leri tek tek sorgulayıp gerçekten silinen/silinmeyen sayısını bildirir. */
+    private void silmeSonucuBildir(List<Uri> uriler, boolean iptal) {
+        int kalan = 0;
+        List<String> kalanAdlari = new ArrayList<>();
+        for (Uri u : uriler) {
+            if (halaVar(u)) {
+                kalan++;
+                if (kalanAdlari.size() < 4) kalanAdlari.add(dosyaAdi(u));
+            }
+        }
+        int toplam = uriler.size();
+        int silinen = Math.max(0, toplam - kalan);
+
+        Map<String, Object> m = Kasa.basarili("");
+        m.put("toplam", toplam);
         m.put("silinen", silinen);
-        m.put("kalan", Math.max(0, toplam - silinen));
+        m.put("kalan", kalan);
+        m.put("iptal", iptal);
+        String mesaj;
+        if (iptal) {
+            mesaj = "Silme onayı verilmedi: orijinaller cihazda kaldı (kopya kasada)";
+        } else if (kalan == 0) {
+            mesaj = silinen + " orijinal dosya cihazdan silindi";
+        } else if (silinen > 0) {
+            mesaj = silinen + " orijinal silindi, " + kalan + " silinemedi ("
+                    + String.join(", ", kalanAdlari) + (kalan > kalanAdlari.size() ? "…" : "") + ")";
+        } else {
+            mesaj = "Orijinaller silinemedi (" + String.join(", ", kalanAdlari)
+                    + (kalan > kalanAdlari.size() ? "…" : "")
+                    + "). Google Fotoğraflar/salt-okunur konumlar dosya yöneticisinden silinmeli.";
+        }
+        m.put("mesaj", mesaj);
         if (kopru != null) kopru.olay("dosyalarTasindi", m);
     }
 
@@ -740,6 +865,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
                     i.setType("*/*");
                     i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                     i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                     a.startActivityForResult(i, 102);
                 } catch (Exception e) {
                     disariBitir(a);

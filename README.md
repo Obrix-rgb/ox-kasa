@@ -1,7 +1,7 @@
 # OX Kasa
 
 **Sunucusuz, uçtan uca şifreli parola kasası.** Kasan bu cihazda doğar, hiçbir sunucuya
-bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.2.0** (Android 8+).
+bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.3.0** (Android 8+).
 
 - 🔐 **AES-256-GCM** (her yazımda rastgele 96 bit nonce, 128 bit etiket, AAD ile başlığa bağlı)
 - 🧂 **Argon2id** ana parola → anahtar (64 MiB, t=3, p=4; Bouncy Castle, saf Java)
@@ -51,6 +51,25 @@ Kasa dosyası `kasa.oxd` (JSON, tüm alanlar şifreli kutular):
 - Zaman aşımı/kötüye kullanım kilidi yok (hobi kullanımı; cihazın kendi şifrelemesi taban).
 - Passkey/Credential Manager entegrasyonu bu sürümde yok (yol haritası).
 - P2P/WebDAV senkron yok; yedekleme dosya ile taşınır.
+
+## 1.3.0 — "Taşı" artık gerçekten siliyor
+
+1.2.0'da orijinaller cihazda kalıyordu; nedeni: `ACTION_OPEN_DOCUMENT`'ın döndürdüğü SAF URI'lerinde
+yazma izni istenmemişti ve galeri öğeleri (`*.media.documents`) MediaStore URI'sine çevrilmeden
+`ContentResolver.delete` ile silinmeye çalışılıyordu — hiçbiri silinmiyordu.
+
+- Seçici artık `FLAG_GRANT_WRITE_URI_PERMISSION` da istiyor (SAF silme için şart).
+- **Galeri/medya** (`*.media.documents`, `com.android.providers.media.documents`, `content://media`):
+  `MediaStore.getMediaUri` (API 29+) ya da docId (`image:123`, `video:45`, `audio:7`) ayrıştırmasıyla
+  MediaStore URI'sine çevrilir → API 30+ `MediaStore.createDeleteRequest` ile **sistem onay penceresi**
+  açılır (kullanıcı onaylayınca dosyalar cihazdan kalıcı silinir).
+- **Belgeler** (Downloads, Internal/External storage, sürücü belgeleri): `DocumentsContract.deleteDocument`
+  (yazma izniyle), olmazsa `ContentResolver.delete`.
+- **Doğrulama**: silme sonrası her URI yeniden sorgulanır (`query`), gerçekten gitmeyen varsa
+  "X silindi, Y silinemedi (adlar…)" mesajı hem toast hem de kalıcı uyarı kutusu (`#tasindi-uyari`)
+  olarak gösterilir. Sistem onayı reddedilirse "onay verilmedi, orijinaller kaldı" denir.
+- `disari` sayacı: seçici → ekleme → sistem onayı zinciri boyunca akışı tutar, onay dönüşünde
+  (`onActivityResult 104`) düşer; onay penceresi kurulamazsa doğrudan silmeye düşer.
 
 ## 1.2.0 — "taşı", doğrulama, uygulama içi görüntüleyici, anında kilit
 

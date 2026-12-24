@@ -565,7 +565,9 @@
       '<div class="dosya-meta">' + dosyaSimge(mime) + ' ' + kacis(mime || 'bilinmiyor') + '</div></div>' +
       '<div class="kutu"><div class="dosya-id">SHA-256 ' + kacis(d.sha256 || '') + '</div></div>' +
       '<div class="ipucu">Dosya kasanın içinde AES-256-GCM ile şifreli durur; cihazda açık kopyası oluşmaz. ' +
-      'Eklerken seçtiğin orijinal dosya galeride/dosya yöneticisinde kalmaya devam eder — onu ayrıca silmen gerekir.</div>' +
+      (S.ayar.tasi
+        ? '“Taşı” açık: ekleme doğrulanınca orijinal dosya cihazdan silinir (silinemiyorsa bildirilir).'
+        : '“Taşı” kapalı: orijinal dosya cihazda kalır; istersen dosya yöneticisinden sil.') + '</div>' +
       '<div class="dugme-satir">' +
       '<button class="mini" id="d-disa">Dışa aktar</button>' +
       '<button class="mini tehlike" id="d-sil">Sil</button>' +
@@ -1188,6 +1190,8 @@
     var v = zarf ? zarf.veri : null;
     if (ad === 'kilitlendi') {
       biyoBekliyor = false;
+      var tu = document.getElementById('tasindi-uyari');
+      if (tu) { tu.textContent = ''; tu.classList.add('gizli'); }
       goruntuleKapat();
       var dl = $('#dosya-listesi');
       if (dl) dl.innerHTML = '';
@@ -1236,9 +1240,19 @@
         });
       }
     } else if (ad === 'dosyalarTasindi') {
-      if (v && v.silinen > 0) toast(v.silinen + ' orijinal dosya cihazdan silindi');
-      else if (v && v.iptal) toast('Orijinaller silinmedi; kopya kasada');
-      else if (v && v.kalan > 0) toast(v.kalan + ' orijinal silinemedi (kopya kasada)');
+      if (!v) return;
+      if (v.mesaj) toast(v.mesaj);
+      var tasindiUyari = document.getElementById('tasindi-uyari');
+      if (tasindiUyari) {
+        if (v.kalan > 0 && !v.iptal) {
+          // silinemeyenler için kalıcı uyarı (toast kaçabilir)
+          tasindiUyari.textContent = '⚠ ' + v.mesaj;
+          tasindiUyari.classList.remove('gizli');
+        } else {
+          tasindiUyari.textContent = '';
+          tasindiUyari.classList.add('gizli');
+        }
+      }
     } else if (ad === 'dosyalarEklendi') {
       if (v && v.ok) {
         var eklenen = (v.liste && v.liste.length) ? v.liste.length : 0;

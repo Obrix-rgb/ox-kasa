@@ -504,6 +504,23 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   ok(getir('#dosya-listesi').innerHTML.indexOf('data-dosya="1111222233334444"') >= 0, 'yeni dosya listede');
   ok(getir('#dosya-listesi').innerHTML.indexOf('100 MB') >= 0, 'video boyutu 100 MB olarak çizildi');
 
+  // ---- "Taşı": orijinallerin silinmesi geri bildirimi ----
+  sandbox.__olay({ olay: 'dosyalarTasindi', veri: { ok: true, toplam: 2, silinen: 2, kalan: 0, iptal: false,
+    mesaj: '2 orijinal dosya cihazdan silindi' } });
+  await bekle(30);
+  ok(getir('#toast').textContent.indexOf('2 orijinal dosya cihazdan silindi') >= 0, 'taşıma başarısı bildirildi');
+  ok(gizli('#tasindi-uyari') === true, 'başarılı taşımada kalıcı uyarı gizli');
+  sandbox.__olay({ olay: 'dosyalarTasindi', veri: { ok: true, toplam: 2, silinen: 1, kalan: 1, iptal: false,
+    mesaj: '1 orijinal silindi, 1 silinemedi (a.jpg)' } });
+  await bekle(30);
+  ok(gizli('#tasindi-uyari') === false && getir('#tasindi-uyari').textContent.indexOf('silinemedi') >= 0,
+     'silinemeyen dosya için kalıcı uyarı gösterildi');
+  sandbox.__olay({ olay: 'dosyalarTasindi', veri: { ok: true, toplam: 1, silinen: 0, kalan: 1, iptal: true,
+    mesaj: 'Silme onayı verilmedi: orijinaller cihazda kaldı (kopya kasada)' } });
+  await bekle(30);
+  ok(getir('#toast').textContent.indexOf('onayı verilmedi') >= 0, 'onay verilmediğinde bilgi verildi');
+  ok(gizli('#tasindi-uyari') === true, 'iptalde kalıcı uyarı gizli');
+
   const dosyaSatirlari = secimler('#dosya-listesi [data-dosya]');
   const fotoSatir = dosyaSatirlari.filter((e) => e.getAttribute('data-dosya') === 'a1b2c3d4e5f60708')[0];
   fotoSatir.click();
