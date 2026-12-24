@@ -55,6 +55,21 @@ public final class Guncelleme {
         return new File(c.getFilesDir(), APK_AD);
     }
 
+    /**
+     * İndirilen güncelleme APK'sını siler (kurulum sonrası / açılışta artık temizliği).
+     * Kurulum tamamlanıp uygulama yeni sürümle açıldığında bu dosya artık gerekmez;
+     * bırakılırsa uygulama verisi içinde ~2 MB eski APK kalır.
+     */
+    public static void temizle(Context c) {
+        try {
+            File f = apkYolu(c);
+            if (f.exists()) f.delete();
+            File g = new File(c.getFilesDir(), "guncelleme.indiriliyor");
+            if (g.exists()) g.delete();
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** "v1.3.0" → 10300 (versionCode ile aynı şema). */
     public static int kodCoz(String surum) {
         try {
@@ -238,6 +253,7 @@ public final class Guncelleme {
             i.setDataAndType(Uri.parse("content://dev.obrix.oxkasa.apk/" + APK_AD),
                     "application/vnd.android.package-archive");
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            MainActivity.kurulumEkraniAcildi();
             c.startActivity(i);
             return Kasa.basarili("Kurulum ekranı açıldı");
         } catch (Exception e) {

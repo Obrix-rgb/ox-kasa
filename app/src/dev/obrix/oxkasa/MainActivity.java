@@ -49,6 +49,14 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
     private static volatile int disari = 0;
     /** Dış uygulamada dosya açık (ACTION_VIEW): dönene kadar kilitlenmez. */
     private static volatile boolean disaGoruntule = false;
+
+    /**
+     * Sistem APK kurulum ekranı açıldı: pencere bizim sürecimizdeki ApkProvider üzerinden APK okur,
+     * bu yüzden kurulum dönene/kurulana kadar süreç kapatılmaz ve kasa kilitlenmez.
+     */
+    public static void kurulumEkraniAcildi() {
+        disaGoruntule = true;
+    }
     /** Süreç kapatma bir kez planlanır (çift çağrıya karşı). */
     private static volatile boolean kapaniyor = false;
     private Runnable kilitGorevi;
@@ -72,6 +80,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         getWindow().setNavigationBarColor(0xFF07120F);
 
         DosyaProvider.acikTemizle(this);
+        Guncelleme.temizle(this);          // önceki güncellemeden kalan APK'yı sil
 
         final Kasa kasa = Kasa.al(this);
         kopru = new Kopru(this, kasa, this);
@@ -343,6 +352,7 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
     @Override
     protected void onResume() {
         super.onResume();
+        if (!Guncelleme.engel) Guncelleme.temizle(this);
         boolean geriDondu = arkaPlanda;
         arkaPlanda = false;
         kilitZamanDurdur();

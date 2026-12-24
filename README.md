@@ -1,7 +1,7 @@
 # OX Kasa
 
 **Sunucusuz, uçtan uca şifreli parola kasası.** Kasan bu cihazda doğar, hiçbir sunucuya
-bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.3.2** (Android 8+).
+bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.3.3** (Android 8+).
 
 - 🔐 **AES-256-GCM** (her yazımda rastgele 96 bit nonce, 128 bit etiket, AAD ile başlığa bağlı)
 - 🧂 **Argon2id** ana parola → anahtar (64 MiB, t=3, p=4; Bouncy Castle, saf Java)
@@ -51,6 +51,22 @@ Kasa dosyası `kasa.oxd` (JSON, tüm alanlar şifreli kutular):
 - Zaman aşımı/kötüye kullanım kilidi yok (hobi kullanımı; cihazın kendi şifrelemesi taban).
 - Passkey/Credential Manager entegrasyonu bu sürümde yok (yol haritası).
 - P2P/WebDAV senkron yok; yedekleme dosya ile taşınır.
+
+## 1.3.3 — güncelleme APK'sı kurulumdan sonra silinir
+
+- **Önce:** `Guncelleme.indir` APK'yı `files/guncelleme.apk`'ya yazıyordu, `guncellemeKur` sistem kurulum
+  ekranını açıyordu ve dosya **hiç silinmiyordu** — her güncellemeden sonra uygulama verisinde ~2 MB
+  eski APK kalıyordu (bir sonraki güncellemede üzerine yazılsa da arada duruyordu).
+- **Şimdi:** `Guncelleme.temizle(Context)` → `guncelleme.apk` + yarım kalmış `guncelleme.indiriliyor`
+  silinir. Çağrıldığı yerler: `MainActivity.onCreate` (yeni sürüm ilk açılışta eski APK'yı siler) ve
+  `onResume` (`Guncelleme.engel == false` iken). Engelli ekran açıkken (kurulum yapılmadan) APK korunur,
+  böylece kullanıcı "İndir ve kur"a tekrar basabilir.
+- **Yan düzeltme (1.3.2 kaynaklı risk):** sistem kurulum ekranı açıldığında `ApkProvider` bizim
+  sürecimizde APK'yı okur; 1.3.2'deki "çıkışta süreç kapat" `onStop` → ~1,1 sn sonra `killProcess`
+  nedeniyle kurulum yarıda kesilebiliyordu. `Guncelleme.kur` artık `MainActivity.kurulumEkraniAcildi()`
+  çağırıp `disaGoruntule` bayrağını kaldırıyor: kurulum ekranı dönene/kurulum bitene kadar süreç
+  yaşar, kasa kilitlenmez. Kurulum tamamlanınca zaten yeni sürüm sıfırdan açılır ve `onCreate`
+  eski APK'yı siler; kullanıcı iptal ederse `onResume` bayrağı düşürür ve engel ekranı yeniden gelir.
 
 ## 1.3.2 — çıkışta süreç kapatma (BFU'ya en yakın hâl)
 
