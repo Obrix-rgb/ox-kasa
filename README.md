@@ -1,7 +1,7 @@
 # OX Kasa
 
 **Sunucusuz, uçtan uca şifreli parola kasası.** Kasan bu cihazda doğar, hiçbir sunucuya
-bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.3.1** (Android 8+).
+bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.3.2** (Android 8+).
 
 - 🔐 **AES-256-GCM** (her yazımda rastgele 96 bit nonce, 128 bit etiket, AAD ile başlığa bağlı)
 - 🧂 **Argon2id** ana parola → anahtar (64 MiB, t=3, p=4; Bouncy Castle, saf Java)
@@ -51,6 +51,24 @@ Kasa dosyası `kasa.oxd` (JSON, tüm alanlar şifreli kutular):
 - Zaman aşımı/kötüye kullanım kilidi yok (hobi kullanımı; cihazın kendi şifrelemesi taban).
 - Passkey/Credential Manager entegrasyonu bu sürümde yok (yol haritası).
 - P2P/WebDAV senkron yok; yedekleme dosya ile taşınır.
+
+## 1.3.2 — çıkışta süreç kapatma (BFU'ya en yakın hâl)
+
+- **Çıkışta süreç kapat** (Ayarlar, varsayılan **açık**): uygulamadan çıkınca (arka plana atılma ya da
+  otomatik kilit) önce kasa kilitlenir (DEK `Arrays.fill(dek, 0)` + `dek = null` + açık kayıtlar `null`,
+  WebView önbelleği, `cache/acik`, pano), arayüz kilit ekranını çizer, ~0,9 sn sonra görev
+  `finishAndRemoveTask()` ile kapatılır ve ~0,25 sn sonra `Process.killProcess(myPid())` çağrılır.
+  Böylece **Java `String` kalıntıları, sayfa önbelleği ve ART heap'i** süreçle birlikte bırakılır;
+  bir sonraki açılış sıfırdan olur (parola / parmak izi sorulur).
+  Gecikme penceresinde kullanıcı uygulamaya dönerse kapatma iptal edilir (`arkaPlanda` denetimi).
+- Kapitülasyon değil, tercih: kapatma yalnız çıkış nedenlerinde (`uygulamadan-cikildi`, `otomatik`)
+  yapılır; ekran kapanması (`ekran-kapandi`) ve dış uygulamadan dönüş (`dis-uygulamadan-donus`)
+  süreci kapatmaz — hızlı parmak izi açılışı çalışsın diye.
+- Ayarlar → "Parmak iziyle aç" satırı, **zayıf (sınıf 2) sensör** kullanılıyorsa artık
+  "⚠ Zayıf (sınıf 2) sensör: anahtar kullanıcı doğrulaması istemez, onay uygulamada istenir…"
+  uyarısını gösterir.
+- **BFU/AFU notu:** BFU/AFU cihaz seviyesidir (yeniden başlatma + ilk kilit açma). Bu ayar cihazı BFU
+  yapmaz; uygulama katmanında anahtar/veri kalıntısını en aza indirir.
 
 ## 1.3.1 — parmak izi `IllegalArgumentException` düzeltmesi
 

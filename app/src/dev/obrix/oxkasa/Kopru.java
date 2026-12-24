@@ -188,6 +188,7 @@ public final class Kopru {
         m.put("kilitSn", Ayarlar.al(ctx).kilitSn());
         m.put("panoSn", Ayarlar.al(ctx).panoSn());
         m.put("tasi", Ayarlar.al(ctx).tasi());
+        m.put("surecKapat", Ayarlar.al(ctx).surecKapat());
         Map<String, Object> b = Biyo.durum(ctx, kasa);
         m.put("biyo", Json.nesne("var", Json.alBool(b, "var", false), "etkin", Json.alBool(b, "etkin", false)));
         return m;
@@ -199,6 +200,7 @@ public final class Kopru {
         if ("kilitSn".equals(k)) Ayarlar.al(ctx).kilitSn(v);
         else if ("panoSn".equals(k)) Ayarlar.al(ctx).panoSn(v);
         else if ("tasi".equals(k)) Ayarlar.al(ctx).tasi(Json.alBool(a, "b", true));
+        else if ("surecKapat".equals(k)) Ayarlar.al(ctx).surecKapat(Json.alBool(a, "b", true));
         else return Kasa.hata("Bilinmeyen ayar: " + k);
         return ayarOku();
     }

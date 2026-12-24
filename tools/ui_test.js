@@ -160,7 +160,7 @@ let ENGEL = false;
 const KAYITLAR = [];
 const DOSYALAR = [];
 const BIYO = { var: true, etkin: false };
-const AYAR = { kilitSn: 0, panoSn: 30, tasi: true };
+const AYAR = { kilitSn: 0, panoSn: 30, tasi: true, surecKapat: true };
 const cagrilanlar = [];
 const cagriArg = {};
 
@@ -216,12 +216,14 @@ const SUNUCU = {
   totp: () => ({ ok: true, kod: '123456', kalan: 17, donem: 30, hane: 6 }),
   uret: (a) => ({ ok: true, sifre: 'Xk9!mQ2w#Lp7$Vz4@Rt8', entropi: 131 }),
   ayarOku: () => ({ ok: true, kilitSn: AYAR.kilitSn, panoSn: AYAR.panoSn, tasi: AYAR.tasi,
-    biyo: { 'var': BIYO['var'], etkin: BIYO.etkin } }),
+    surecKapat: AYAR.surecKapat, biyo: { 'var': BIYO['var'], etkin: BIYO.etkin } }),
   ayarYaz: (a) => {
     if (a.a === 'kilitSn') AYAR.kilitSn = a.b;
     else if (a.a === 'panoSn') AYAR.panoSn = a.b;
     else if (a.a === 'tasi') AYAR.tasi = !!Number(a.b);
-    return { ok: true, kilitSn: AYAR.kilitSn, panoSn: AYAR.panoSn, tasi: AYAR.tasi };
+    else if (a.a === 'surecKapat') AYAR.surecKapat = !!Number(a.b);
+    return { ok: true, kilitSn: AYAR.kilitSn, panoSn: AYAR.panoSn, tasi: AYAR.tasi,
+      surecKapat: AYAR.surecKapat };
   },
   // (kilitSn 60 → 300 döngüsü)`
   pano: (a) => ({ ok: true, mesaj: 'Kopyalandı · ' + (a.b || 0) + ' sn sonra panodan silinecek' }),
@@ -452,6 +454,15 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   ok(getir('#panel').innerHTML.indexOf('Parmak iziyle aç') >= 0, 'ayarlarda parmak izi satırı var');
   ok(getir('#panel').innerHTML.indexOf('>Kapalı<') >= 0, 'parmak izi başta kapalı');
   ok(getir('#panel').innerHTML.indexOf('Dosya eklerken orijinali sil') >= 0, 'ayarlarda “Taşı” seçeneği var');
+  ok(getir('#panel').innerHTML.indexOf('Çıkışta süreci kapat') >= 0, 'ayarlarda “Çıkışta süreci kapat” var');
+  getir('#a-surec').click();
+  await bekle(60);
+  ok(cagriArg.ayarYaz && cagriArg.ayarYaz.a === 'surecKapat' && cagriArg.ayarYaz.b === 0,
+     'süreç kapatma ayarı köprüye yazıldı (kapat)');
+  ok(getir('#panel').innerHTML.indexOf('>Kapalı<') >= 0, 'süreç kapatma “Kapalı” oldu');
+  getir('#a-surec').click();
+  await bekle(60);
+  ok(AYAR.surecKapat === true, 'süreç kapatma yeniden açıldı');
   ok(getir('#panel').innerHTML.indexOf('>Açık<') >= 0, 'taşı varsayılan olarak açık');
   getir('#a-tasi').click();
   await bekle(60);

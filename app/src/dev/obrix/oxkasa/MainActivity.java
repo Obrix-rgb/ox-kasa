@@ -49,6 +49,8 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
     private static volatile int disari = 0;
     /** Dış uygulamada dosya açık (ACTION_VIEW): dönene kadar kilitlenmez. */
     private static volatile boolean disaGoruntule = false;
+    /** Süreç kapatma bir kez planlanır (çift çağrıya karşı). */
+    private static volatile boolean kapaniyor = false;
     private Runnable kilitGorevi;
     private BroadcastReceiver ekranAlimi;
     private String yerelKok;
@@ -177,6 +179,48 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         onbellekTemizle();                   // WebView önbelleği (çözülmüş resim/video kareleri)
         Pano.temizle(this);                  // panoda bizim sırrımız varsa sil
         if (kopru != null) kopru.olay("kilitlendi", sebep == null ? "" : sebep);
+        // Uygulamadan çıkışta (arka plana atılma / otomatik kilit) süreci de kapat:
+        // Java String'ler ve sayfa önbelleği ancak süreç ölünce bırakılır → "gerçek BFU"ya en yakın hâl.
+        boolean cikis = "uygulamadan-cikildi".equals(sebep) || "otomatik".equals(sebep);
+        if (cikis && Ayarlar.al(this).surecKapat()) surecKapatPlanla(900L);
+    }
+
+    /** Arayüz kilit ekranını çizsin diye kısa bir gecikmeden sonra görevi ve süreci kapatır. */
+    private void surecKapatPlanla(long gecikmeMs) {
+        if (kapaniyor) return;
+        kapaniyor = true;
+        ana.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!arkaPlanda) {
+                    // kullanıcı bu arada uygulamaya döndü: kapatma
+                    kapaniyor = false;
+                    return;
+                }
+                try {
+                    finishAndRemoveTask();
+                } catch (Throwable t) {
+                    try {
+                        finish();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                ana.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!arkaPlanda) {
+                            kapaniyor = false;
+                            return;
+                        }
+                        try {
+                            // Aktif thread'lerden bağımsız: süreç tümüyle ölür, heap bırakılır.
+                            android.os.Process.killProcess(android.os.Process.myPid());
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }, 250L);
+            }
+        }, Math.max(200L, gecikmeMs));
     }
 
     /** Uygulama önbelleğinde çözülmüş içerik kalmasın: WebView önbelleği + artık dosyalar. */

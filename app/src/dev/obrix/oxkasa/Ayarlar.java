@@ -27,6 +27,19 @@ public final class Ayarlar {
     }
 
     /**
+     * Uygulamadan çıkınca (arka plana atılınca) süreci de kapat. Varsayılan true.
+     * Bellekte kalan düz metin String kalıntıları ve sayfa önbelleği böylece bırakılır;
+     * bir sonraki açılış sıfırdan olur (parola / parmak izi sorulur).
+     */
+    public boolean surecKapat() {
+        return sp.getBoolean("surec_kapat", true);
+    }
+
+    public void surecKapat(boolean b) {
+        sp.edit().putBoolean("surec_kapat", b).apply();
+    }
+
+    /**
      * Dosya kasaya eklendikten sonra cihazdaki orijinali sil ("taşı").
      * true = taşı (varsayılan), false = kopyala (orijinal yerinde kalır).
      */

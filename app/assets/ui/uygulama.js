@@ -33,7 +33,7 @@
 
   // ------------------------------------------------------------------ durum
   var S = {
-    surum: '', ayar: { kilitSn: 0, panoSn: 30, tasi: true },
+    surum: '', ayar: { kilitSn: 0, panoSn: 30, tasi: true, surecKapat: true },
     biyo: { 'var': false, etkin: false, mod: '', sebep: '' },
     bolum: 'kayit', dosyalar: [], dosyaArama: '',
     gor: { liste: [], idx: 0 },
@@ -305,7 +305,10 @@
   function ayarYenile() {
     return cagir('ayarOku').then(function (r) {
       if (!r || !r.ok) return;
-      S.ayar = { kilitSn: r.kilitSn, panoSn: r.panoSn, tasi: r.tasi !== false };
+      S.ayar = {
+        kilitSn: r.kilitSn, panoSn: r.panoSn,
+        tasi: r.tasi !== false, surecKapat: r.surecKapat !== false
+      };
       if (r.biyo) S.biyo = { 'var': !!r.biyo['var'], etkin: !!r.biyo.etkin, mod: S.biyo.mod, sebep: S.biyo.sebep };
     });
   }
@@ -931,7 +934,8 @@
       '<div class="ayar-satir" id="a-biyo"><div><div class="ayar-ad">Parmak iziyle aç</div>' +
       '<div class="ayar-alt">' + (S.biyo['var']
         ? (S.biyo.etkin && S.biyo.mod === 'zayif'
-          ? 'Parmak izi onayı uygulama içinde; anahtar donanım keystore’unda'
+          ? '⚠ Zayıf (sınıf 2) sensör: anahtar kullanıcı doğrulaması istemez, onay uygulamada istenir. ' +
+            'Mümkünse cihazın güçlü sensörlü modelini kullan.'
           : 'Anahtar donanım keystore’unda; parmak izi doğrulanmadan açılamaz')
         : ('Kullanılamıyor: ' + kacis(S.biyo.sebep || 'Android 9+ ve kayıtlı parmak izi gerekir'))) + '</div></div>' +
       '<button class="mini" id="a-biyo-dgm"' + (S.biyo['var'] ? '' : ' disabled') + '>' +
@@ -951,6 +955,10 @@
       '<div class="ayar-satir" id="a-geri"><div><div class="ayar-ad">Yedekten geri yükle</div>' +
       '<div class="ayar-alt">.oxkasa ya da .zip · kasa o parolayla açılır</div></div>' +
       '<div class="ayar-deger">›</div></div>' +
+      '<div class="ayar-satir"><div><div class="ayar-ad">Çıkışta süreci kapat</div>' +
+      '<div class="ayar-alt">Bellekte kalan kalıntılar da bırakılır; uygulama sıfırdan açılır ' +
+      '(parola / parmak izi sorulur)</div></div>' +
+      '<button class="mini" id="a-surec">' + (S.ayar.surecKapat ? 'Açık' : 'Kapalı') + '</button></div>' +
       '<div class="ayar-satir"><div><div class="ayar-ad">Uygulamadan çıkınca kilitle</div>' +
       '<div class="ayar-alt">Hemen: anahtar bellekten silinir, önbellek + pano temizlenir</div></div>' +
       '<button class="mini" id="a-kilit">' + kilitAdi(S.ayar.kilitSn) + '</button></div>' +
@@ -1018,6 +1026,17 @@
         if (r && r.ok) {
           S.ayar.tasi = !!r.tasi;
           toast(S.ayar.tasi ? 'Dosyalar kasaya taşınacak (orijinal silinir)' : 'Dosyalar kopyalanacak (orijinal kalır)');
+        }
+        ayarlarPaneli();
+      });
+    });
+    var surecDgm = $('#a-surec');
+    if (surecDgm) surecDgm.addEventListener('click', function () {
+      var yeni = !S.ayar.surecKapat;
+      cagir('ayarYaz', { a: 'surecKapat', b: yeni ? 1 : 0 }).then(function (r) {
+        if (r && r.ok) {
+          S.ayar.surecKapat = r.surecKapat !== false;
+          toast(S.ayar.surecKapat ? 'Çıkışta süreç kapatılacak' : 'Çıkışta süreç açık kalacak');
         }
         ayarlarPaneli();
       });
