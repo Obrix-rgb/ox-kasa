@@ -1,7 +1,7 @@
 # OX Kasa
 
 **Sunucusuz, uçtan uca şifreli parola kasası.** Kasan bu cihazda doğar, hiçbir sunucuya
-bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.3.0** (Android 8+).
+bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.3.1** (Android 8+).
 
 - 🔐 **AES-256-GCM** (her yazımda rastgele 96 bit nonce, 128 bit etiket, AAD ile başlığa bağlı)
 - 🧂 **Argon2id** ana parola → anahtar (64 MiB, t=3, p=4; Bouncy Castle, saf Java)
@@ -51,6 +51,26 @@ Kasa dosyası `kasa.oxd` (JSON, tüm alanlar şifreli kutular):
 - Zaman aşımı/kötüye kullanım kilidi yok (hobi kullanımı; cihazın kendi şifrelemesi taban).
 - Passkey/Credential Manager entegrasyonu bu sürümde yok (yol haritası).
 - P2P/WebDAV senkron yok; yedekleme dosya ile taşınır.
+
+## 1.3.1 — parmak izi `IllegalArgumentException` düzeltmesi
+
+- **Kök neden:** framework `android.hardware.biometrics.BiometricPrompt.authenticate(...)` her iki
+  aşırı yüklemesinde de **null `CancellationSignal` kabul etmez**
+  (`IllegalArgumentException("Must supply a cancellation signal")`). 1.2.0'da `sorBp` şu çağrıları
+  yapıyordu: `authenticate(crypto, null, executor, cb)` ve `authenticate(null, executor, cb)` (ikincisi
+  3 argümanlı `authenticate(CancellationSignal, Executor, Callback)` aşırı yüklemesine çözülüyor ve
+  `cancel = null` oluyor) → etkinleştirme her denemede IAE ile düşüyordu. (AndroidX `BiometricPrompt`
+  ile karıştırılmamalı: 3 argümanlı `authenticate(CryptoObject, Executor, Callback)` framework
+  sınıfında **yok**.)
+- **Düzeltme:** `sorBp` artık gerçek bir `CancellationSignal` üretip `authenticate(crypto, iptal, ...)`
+  ve `authenticate(iptal, ...)` çağırıyor. "Vazgeç" düğmesi ve `Biyo.iptalEt()` (kilitlenme / çıkış)
+  bu sinyali iptal ediyor.
+- **Yedek mod:** "guclu" modda anahtar oluşturma, cipher kurma ya da istem açma herhangi bir nedenle
+  çökerse etkinleştirme otomatik olarak "zayif" moda (Keystore anahtarı kullanıcı doğrulaması istemez,
+  onay `BiometricPrompt` ile uygulama tarafından istenir) düşüyor. DEK yine donanım keystore'undaki
+  AES-256 anahtarla sarılı.
+- Hata mesajları artık istisna sınıfını ve `getMessage()` ayrıntısını içeriyor
+  ("Parmak izi ekranı açılamadı: IllegalArgumentException: …").
 
 ## 1.3.0 — "Taşı" artık gerçekten siliyor
 

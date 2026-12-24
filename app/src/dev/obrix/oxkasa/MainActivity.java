@@ -170,6 +170,10 @@ public final class MainActivity extends Activity implements Kopru.Yuva {
         } catch (Throwable ignored) {
         }
         geciciTemizle(this);                 // eski sürümden kalan açık kopyalar
+        try {
+            Biyo.iptalEt();                  // açık parmak izi penceresi varsa iptal
+        } catch (Throwable ignored) {
+        }
         onbellekTemizle();                   // WebView önbelleği (çözülmüş resim/video kareleri)
         Pano.temizle(this);                  // panoda bizim sırrımız varsa sil
         if (kopru != null) kopru.olay("kilitlendi", sebep == null ? "" : sebep);

@@ -41,6 +41,7 @@ import javax.crypto.spec.GCMParameterSpec;
 public final class Biyo {
     public static final String DOSYA = "biyo.dat";
     private static final String ALIAS = "oxkasa-biyo";
+    private static volatile CancellationSignal aktifIptal;
 
     /** Sonuç: {ok, mesaj|hata, mod} */
     public interface Geri {
@@ -253,6 +254,17 @@ public final class Biyo {
             geri.bitti(hata("Kasa kilitli"));
             return;
         }
+        etkinlestirDene(a, kasa, dek, mod, geri, true);
+    }
+
+    /**
+     * "guclu" mod (Keystore anahtarı kullanıcı doğrulaması ister + CryptoObject) denenir; anahtar
+     * oluşturma / istem açma herhangi bir nedenle çökerse otomatik olarak "zayif" moda (anahtar
+     * kullanıcı doğrulaması istemez, onay uygulama tarafından istenir) düşülür — DEK yine donanım
+     * keystore'undaki anahtarla sarılı kalır.
+     */
+    private static void etkinlestirDene(final Activity a, final Kasa kasa, final byte[] dek,
+                                        final String mod, final Geri geri, final boolean yedekDene) {
         final String kasaId = kasa.baslikId();
         a.runOnUiThread(new Runnable() {
             @Override
@@ -267,6 +279,11 @@ public final class Biyo {
                         public void bitti(final boolean basarili, final Cipher c, final String mesaj) {
                             if (!basarili) {
                                 anahtarSil();
+                                if (yedekDene && "guclu".equals(mod) && baslatmaHatasi(mesaj)) {
+                                    // sistem istemi açılamadı → uygulama onaylı moda düş
+                                    etkinlestirDene(a, kasa, dek, "zayif", geri, false);
+                                    return;
+                                }
                                 Kripto.sifirla(dek);
                                 geri.bitti(hata(mesaj == null ? "Parmak izi doğrulanamadı" : mesaj));
                                 return;
@@ -285,7 +302,7 @@ public final class Biyo {
                                         geri.bitti(r);
                                     } catch (Exception e) {
                                         anahtarSil();
-                                        geri.bitti(hata("Parmak izi kaydedilemedi"));
+                                        geri.bitti(hata("Parmak izi kaydedilemedi: " + e.getClass().getSimpleName()));
                                     } finally {
                                         Kripto.sifirla(dek);
                                     }
@@ -295,13 +312,27 @@ public final class Biyo {
                     };
                     if ("guclu".equals(mod)) sorGuclu(a, cipher, "Parmak iziyle açmayı etkinleştir", s);
                     else sorZayif(a, "Parmak iziyle açmayı etkinleştir", cipher, s);
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     anahtarSil();
+                    if (yedekDene && "guclu".equals(mod)) {
+                        // anahtar oluşturulamadı / cipher kurulamadı → zayif moda düş
+                        etkinlestirDene(a, kasa, dek, "zayif", geri, false);
+                        return;
+                    }
                     Kripto.sifirla(dek);
-                    geri.bitti(hata("Parmak izi anahtarı oluşturulamadı: " + e.getClass().getSimpleName()));
+                    String ayrinti = e.getMessage() == null ? "" : (": " + e.getMessage());
+                    geri.bitti(hata("Parmak izi etkinleştirilemedi (" + e.getClass().getSimpleName()
+                            + ayrinti + "); ana parolayla açıp tekrar dene"));
                 }
             }
         });
+    }
+
+    /** İstem başlatma/şifre nesnesi kaynaklı hata mı (kullanıcı iptali değil)? */
+    private static boolean baslatmaHatasi(String mesaj) {
+        if (mesaj == null) return false;
+        return mesaj.startsWith("Parmak izi ekranı açılamadı")
+                || mesaj.startsWith("Parmak izi doğrulandı ama şifre nesnesi gelmedi");
     }
 
     // ------------------------------------------------------------ kilit aç (eşzamansız)
@@ -401,6 +432,10 @@ public final class Biyo {
     /** API 30+ framework BiometricPrompt (CryptoObject null olabilir). */
     private static void sorBp(final Activity a, final Cipher cipher, String altBaslik, final Sorucu s) {
         final AtomicBoolean bittiMi = new AtomicBoolean(false);
+        // Framework BiometricPrompt.authenticate() null CancellationSignal kabul ETMEZ
+        // ("Must supply a cancellation signal" → IllegalArgumentException).
+        final CancellationSignal iptal = new CancellationSignal();
+        aktifIptal = iptal;
         try {
             final android.hardware.biometrics.BiometricPrompt bp =
                     new android.hardware.biometrics.BiometricPrompt.Builder(a)
@@ -412,6 +447,10 @@ public final class Biyo {
                                         public void onClick(DialogInterface d, int w) {
                                             if (bittiMi.compareAndSet(false, true)) {
                                                 s.bitti(false, null, "Parmak izi iptal edildi");
+                                            }
+                                            try {
+                                                iptal.cancel();
+                                            } catch (Throwable ignored) {
                                             }
                                             d.dismiss();
                                         }
@@ -452,13 +491,27 @@ public final class Biyo {
                     };
             if (cipher != null) {
                 bp.authenticate(new android.hardware.biometrics.BiometricPrompt.CryptoObject(cipher),
-                        null, a.getMainExecutor(), cb);
+                        iptal, a.getMainExecutor(), cb);
             } else {
-                bp.authenticate(null, a.getMainExecutor(), cb);
+                bp.authenticate(iptal, a.getMainExecutor(), cb);
             }
         } catch (Throwable t) {
             if (bittiMi.compareAndSet(false, true)) {
-                s.bitti(false, null, "Parmak izi ekranı açılamadı: " + t.getClass().getSimpleName());
+                String ayrinti = t.getMessage() == null ? "" : (": " + t.getMessage());
+                s.bitti(false, null, "Parmak izi ekranı açılamadı: "
+                        + t.getClass().getSimpleName() + ayrinti);
+            }
+        }
+    }
+
+    /** Açık parmak izi penceresini iptal eder (kilitlenme / uygulamadan çıkış). */
+    public static void iptalEt() {
+        CancellationSignal c = aktifIptal;
+        aktifIptal = null;
+        if (c != null) {
+            try {
+                c.cancel();
+            } catch (Throwable ignored) {
             }
         }
     }
