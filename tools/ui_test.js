@@ -160,7 +160,8 @@ let ENGEL = false;
 const KAYITLAR = [];
 const DOSYALAR = [];
 const BIYO = { var: true, etkin: false };
-const AYAR = { kilitSn: 0, panoSn: 30, tasi: true, surecKapat: true };
+const AYAR = { kilitSn: 0, panoSn: 30, tasi: true, surecKapat: true, imha: false };
+const IMHA_PAROLA = 'imha-parola-99';
 const cagrilanlar = [];
 const cagriArg = {};
 
@@ -194,6 +195,11 @@ const SUNUCU = {
     return { ok: true, kurtarma: 'JK4M-CBCK-SFEI-UV4V-XRCF-MOQI-QUZA', id: 'a1b2c3d4e5f60708' };
   },
   ac: (a) => {
+    if (a.a === IMHA_PAROLA && AYAR.imha) {
+      KILITLI = false;
+      DOSYALAR.length = 0;
+      return { ok: true, imha: true, silinen: 2, mesaj: 'Kasa açıldı · imha parolası: 2 dosya silindi' };
+    }
     if (a.a !== 'demir-at-kalede-9') return { ok: false, hata: 'Parola yanlış' };
     KILITLI = false;
     return { ok: true };
@@ -216,7 +222,7 @@ const SUNUCU = {
   totp: () => ({ ok: true, kod: '123456', kalan: 17, donem: 30, hane: 6 }),
   uret: (a) => ({ ok: true, sifre: 'Xk9!mQ2w#Lp7$Vz4@Rt8', entropi: 131 }),
   ayarOku: () => ({ ok: true, kilitSn: AYAR.kilitSn, panoSn: AYAR.panoSn, tasi: AYAR.tasi,
-    surecKapat: AYAR.surecKapat, biyo: { 'var': BIYO['var'], etkin: BIYO.etkin } }),
+    surecKapat: AYAR.surecKapat, imha: AYAR.imha, biyo: { 'var': BIYO['var'], etkin: BIYO.etkin } }),
   ayarYaz: (a) => {
     if (a.a === 'kilitSn') AYAR.kilitSn = a.b;
     else if (a.a === 'panoSn') AYAR.panoSn = a.b;
@@ -242,6 +248,17 @@ const SUNUCU = {
   guncellemeKur: () => ({ ok: true, mesaj: 'Kurulum ekranı açıldı' }),
   guncellemeAc: () => ({ ok: true }),
   sifreDegistir: (a) => (a.a === 'demir-at-kalede-9' ? { ok: true } : { ok: false, hata: 'Mevcut parola yanlış' }),
+  imhaAyarla: (a) => {
+    if (a.a === 'demir-at-kalede-9') return { ok: false, hata: 'İmha parolası ana parolayla aynı olamaz' };
+    if (!a.a || a.a.length < 8) return { ok: false, hata: 'İmha parolası en az 8 karakter olmalı' };
+    AYAR.imha = true;
+    return { ok: true, mesaj: 'İmha parolası ayarlandı' };
+  },
+  imhaKaldir: () => {
+    if (!AYAR.imha) return { ok: false, hata: 'İmha parolası ayarlı değil' };
+    AYAR.imha = false;
+    return { ok: true, mesaj: 'İmha parolası kaldırıldı' };
+  },
 };
 
 sandbox.Android = {
@@ -441,6 +458,40 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   getir('#pd-kaydet').click();
   await bekle(80);
   ok(getir('#toast').textContent.indexOf('değiştirildi') >= 0 || gizli('#pd-hata') === true, 'parola değiştirildi');
+  // imha parolası ayarı
+  ok(getir('#panel').innerHTML.indexOf('İmha parolası') >= 0, 'ayarlarda imha parolası satırı var');
+  getir('#a-imha').click();
+  await bekle(30);
+  getir('#im-parola').value = 'demir-at-kalede-9';
+  getir('#im-parola2').value = 'demir-at-kalede-9';
+  getir('#im-kaydet').click();
+  await bekle(60);
+  ok(gizli('#im-hata') === false && getir('#im-hata').textContent.indexOf('aynı olamaz') >= 0,
+     'imha parolası ana parolayla aynı olamaz');
+  getir('#im-parola').value = IMHA_PAROLA;
+  getir('#im-parola2').value = 'baska-bir-sey';
+  getir('#im-kaydet').click();
+  await bekle(30);
+  ok(getir('#im-hata').textContent.indexOf('aynı değil') >= 0, 'imha parolası tekrarı uyuşmuyor');
+  getir('#im-parola2').value = IMHA_PAROLA;
+  getir('#im-kaydet').click();
+  await bekle(80);
+  ok(cagriArg.imhaAyarla && cagriArg.imhaAyarla.a === IMHA_PAROLA, 'imha parolası köprüye yazıldı');
+  ok(AYAR.imha === true, 'imha parolası ayarlandı');
+  ok(getir('#panel').innerHTML.indexOf('Ayarlı') >= 0, 'ayarlarda imha parolası “Ayarlı” göründü');
+  getir('#a-imha').click();
+  await bekle(30);
+  getir('#im-kaldir').click();
+  await bekle(60);
+  ok(cagrilanlar.indexOf('imhaKaldir') >= 0 && AYAR.imha === false, 'imha parolası kaldırıldı');
+  // yeniden ayarla (kilit açma sınaması için)
+  getir('#a-imha').click();
+  await bekle(30);
+  getir('#im-parola').value = IMHA_PAROLA;
+  getir('#im-parola2').value = IMHA_PAROLA;
+  getir('#im-kaydet').click();
+  await bekle(80);
+  ok(AYAR.imha === true, 'imha parolası yeniden ayarlandı');
   getir('#a-kapat').click();
   await bekle(20);
 
@@ -653,6 +704,21 @@ function gizli(sel) { return getir(sel).classList.contains('gizli'); }
   getir('#ks-onay').click();
   await bekle(100);
   ok(gizli('#ekran-kurulum') === false && KURULU === false, 'kasa silindi → kurulum ekranı');
+
+  // ---------- 11b) imha parolası: aynı kutuya girilir, kasa açılır, dosyalar silinir ----------
+  AYAR.imha = true;
+  KURULU = true;
+  KILITLI = true;
+  sandbox.__olay({ olay: 'kilitlendi', veri: 'otomatik' });
+  await bekle(60);
+  ok(gizli('#ekran-kilit') === false, 'imha sınaması: kilit ekranı açık');
+  getir('#g-parola').value = IMHA_PAROLA;
+  getir('#btn-ac').click();
+  await bekle(120);
+  ok(cagriArg.ac && cagriArg.ac.a === IMHA_PAROLA, 'imha parolası aynı parola kutusundan girildi');
+  ok(getir('#toast').textContent.indexOf('imha') >= 0, 'imha parolası kullanıldığı bildirildi');
+  ok(gizli('#ekran-kasa') === false && KILITLI === false, 'imha parolasıyla kasa açıldı');
+  ok(DOSYALAR.length === 0, 'imha parolasıyla dosyalar silindi');
 
   // ---------- 12) köprü çağrıları ----------
   ok(cagrilanlar.indexOf('durum') >= 0, 'durum çağrısı yapıldı (engel denetimi köprüde)');

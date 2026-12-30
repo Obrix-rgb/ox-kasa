@@ -249,6 +249,7 @@
       if (!r.ok) return hataGoster('#g-hata', r.hata || 'Açılamadı');
       var gp = $('#g-parola');
       if (gp) gp.value = '';
+      if (r.imha) toast(r.mesaj || 'İmha parolası kullanıldı: dosyalar silindi');
       kasaAc();
     });
   }
@@ -307,7 +308,8 @@
       if (!r || !r.ok) return;
       S.ayar = {
         kilitSn: r.kilitSn, panoSn: r.panoSn,
-        tasi: r.tasi !== false, surecKapat: r.surecKapat !== false
+        tasi: r.tasi !== false, surecKapat: r.surecKapat !== false,
+        imha: !!r.imha
       };
       if (r.biyo) S.biyo = { 'var': !!r.biyo['var'], etkin: !!r.biyo.etkin, mod: S.biyo.mod, sebep: S.biyo.sebep };
     });
@@ -931,6 +933,11 @@
       '<div class="ayar-satir" id="a-parola"><div><div class="ayar-ad">Ana parolayı değiştir</div>' +
       '<div class="ayar-alt">Argon2id anahtarı yeniden türetilir</div></div>' +
       '<div class="ayar-deger">›</div></div>' +
+      '<div class="ayar-satir" id="a-imha"><div><div class="ayar-ad">İmha parolası</div>' +
+      '<div class="ayar-alt">' + (S.ayar.imha
+        ? 'Ayarlı · kilit ekranında bu parola girilirse kasa açılır, dosyalar silinir; kayıtlar kalır'
+        : 'Kilit ekranında bu parola girilirse kasa açılır, dosyalar silinir; kayıtlar kalır') + '</div></div>' +
+      '<div class="ayar-deger">' + (S.ayar.imha ? 'Açık' : '›') + '</div></div>' +
       '<div class="ayar-satir" id="a-biyo"><div><div class="ayar-ad">Parmak iziyle aç</div>' +
       '<div class="ayar-alt">' + (S.biyo['var']
         ? (S.biyo.etkin && S.biyo.mod === 'zayif'
@@ -979,6 +986,8 @@
     if (kapat) kapat.addEventListener('click', panelKapat);
     var parola = $('#a-parola');
     if (parola) parola.addEventListener('click', parolaDegistirPaneli);
+    var imha = $('#a-imha');
+    if (imha) imha.addEventListener('click', imhaPaneli);
     var yedek = $('#a-yedek');
     if (yedek) yedek.addEventListener('click', function () {
       cagir('yedekAl').then(function (r) {
@@ -1122,6 +1131,55 @@
         if (!r.ok) return hataGoster('#pd-hata', r.hata || 'Değiştirilemedi');
         toast(r.mesaj || 'Parola değiştirildi');
         ayarlarPaneli();
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------- imha parolası
+  function imhaPaneli() {
+    var varMi = !!S.ayar.imha;
+    var h = '<h3>İmha parolası</h3>' +
+      '<div class="bilgi">İmha parolası <b>ana paroladan farklı</b> olmalı ve <b>aynı kilit ekranına</b> yazılır. ' +
+      'Bu parola girildiğinde kasa yine açılır; ancak <b>içindeki bütün dosyalar (fotoğraf, video, belge) ' +
+      'kalıcı olarak silinir</b>. Parola kayıtları, notlar, kartlar ve TOTP kodları aynen kalır. ' +
+      'Daha önce kaydedilmiş tam yedekler (zip) bundan etkilenmez.' +
+      (varMi ? ' Şu an <b>ayarlı</b>.' : '') + '</div>' +
+      '<label for="im-parola">' + (varMi ? 'Yeni imha parolası' : 'İmha parolası') + '</label>' +
+      '<input id="im-parola" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" ' +
+      'spellcheck="false" placeholder="en az 8 karakter">' +
+      '<label for="im-parola2">Tekrar</label>' +
+      '<input id="im-parola2" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">' +
+      '<div class="hata gizli" id="im-hata"></div>' +
+      '<div class="dugme-satir">' +
+      '<button class="mini" id="im-iptal">Vazgeç</button>' +
+      (varMi ? '<button class="mini tehlike" id="im-kaldir">Kaldır</button>' : '') +
+      '<button class="mini vurgulu" id="im-kaydet">' + (varMi ? 'Değiştir' : 'Ayarla') + '</button></div>';
+    panelAc(h, 'imha');
+    var iptal = $('#im-iptal');
+    if (iptal) iptal.addEventListener('click', ayarlarPaneli);
+    var kaydet = $('#im-kaydet');
+    if (kaydet) kaydet.addEventListener('click', function () {
+      var p1 = ($('#im-parola') || {}).value || '';
+      var p2 = ($('#im-parola2') || {}).value || '';
+      hataGoster('#im-hata', '');
+      if (p1.length < 8) return hataGoster('#im-hata', 'İmha parolası en az 8 karakter olmalı');
+      if (p1 !== p2) return hataGoster('#im-hata', 'Parolalar aynı değil');
+      kaydet.disabled = true;
+      cagir('imhaAyarla', { a: p1 }).then(function (r) {
+        kaydet.disabled = false;
+        if (!r.ok) return hataGoster('#im-hata', r.hata || 'Ayarlanamadı');
+        toast(r.mesaj || 'İmha parolası ayarlandı');
+        ayarYenile().then(ayarlarPaneli);
+      });
+    });
+    var kaldir = $('#im-kaldir');
+    if (kaldir) kaldir.addEventListener('click', function () {
+      kaldir.disabled = true;
+      cagir('imhaKaldir').then(function (r) {
+        kaldir.disabled = false;
+        if (!r.ok) return hataGoster('#im-hata', r.hata || 'Kaldırılamadı');
+        toast(r.mesaj || 'İmha parolası kaldırıldı');
+        ayarYenile().then(ayarlarPaneli);
       });
     });
   }

@@ -66,6 +66,7 @@ public final class DosyaDepo {
      */
     public Map<String, Object> yaz(InputStream in, String ad, String mime, byte[] dek, String kasaId)
             throws IOException {
+        if (!dizin.exists()) dizin.mkdirs();
         String id = Kripto.hex(Kripto.rastgele(8));
         byte[] k = anahtar(dek, kasaId);
         File gecici = new File(dizin, id + ".tmp");

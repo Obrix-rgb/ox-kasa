@@ -44,6 +44,7 @@ public final class Kasa {
     public static final int EN_AZ_PAROLA = 8;
     public static final String DOSYA_ADI = "kasa.oxd";
     private static final String KURTARMA_TUZ = "oxkasa|v1|kurtarma-tuz";
+    private static final String IMHA_NITELIK = "oxkasa|v1|imha";
 
     private static Kasa tek;
 
@@ -106,6 +107,7 @@ public final class Kasa {
         Map<String, Object> m = basarili("");
         m.put("kurulu", kurulu());
         m.put("kilitli", kilitli());
+        m.put("imha", imhaVar());
         m.put("surum", surumAd());
         m.put("surumKod", surumKod());
         m.put("kdf", Json.nesne("ad", "argon2id", "bellek", BELLEK_KIB, "tur", TUR, "paralel", PARALEL));
@@ -221,6 +223,29 @@ public final class Kasa {
             hataliDeneme = 0;
             return basarili("Kasa açıldı");
         } catch (Exception e) {
+            // İmha parolası mı? Kasa açılır, dosyalar silinir, kayıtlar aynen kalır.
+            try {
+                byte[] d = imhaDek(ham, parola);
+                if (d != null && d.length == 32) {
+                    String id = Json.al(ham, "id", "");
+                    String aad = aadMetni(Json.alNesne(ham, "kdf"), id);
+                    byte[] acik = kutuAc(d, Json.alNesne(ham, "veri"), aad);
+                    Map<String, Object> v = Json.nesneOku(new String(acik, StandardCharsets.UTF_8));
+                    if (!VERI_BICIM.equals(Json.al(v, "bicim", ""))) throw new IllegalStateException("veri biçimi");
+                    this.dek = d;
+                    this.veri = v;
+                    this.dosyaHam = ham;
+                    this.kilitli = false;
+                    int sayi = imhaDosyalari();
+                    hataliDeneme = 0;
+                    Map<String, Object> m = basarili("Kasa açıldı · imha parolası: "
+                            + sayi + " dosya silindi (kayıtlar duruyor)");
+                    m.put("imha", true);
+                    m.put("silinen", sayi);
+                    return m;
+                }
+            } catch (Exception ignored) {
+            }
             hataliDeneme++;
             if (etiketHatasi(e)) return hata("Parola yanlış");
             return hata("Kasa dosyası bozuk olabilir");
@@ -238,6 +263,9 @@ public final class Kasa {
         Map<String, Object> ham = dosyaOku(dosya);
         if (ham == null) ham = dosyaOku(yedekDosya);
         if (ham == null) return hata("Kasa dosyası okunamadı");
+        if (imhaDek(ham, yeniParola) != null) {
+            return hata("Yeni parola imha parolasıyla aynı olamaz");
+        }
         try {
             String id = Json.al(ham, "id", "");
             String aadK = aadKurtarma(id);
@@ -296,6 +324,130 @@ public final class Kasa {
         dosyaHam = null;
         kilitli = true;
         return basarili("Kasa kilitlendi");
+    }
+
+    // ============================================================ imha parolası
+    /** İmha parolası ayarlı mı? (kilitliyken de okunur; gizli bilgi değil.) */
+    public boolean imhaVar() {
+        Map<String, Object> ham = dosyaHam;
+        if (ham == null) ham = dosyaOku(dosya);
+        if (ham == null) ham = dosyaOku(yedekDosya);
+        if (ham == null) return false;
+        Map<String, Object> imha = Json.alNesne(ham, "imha");
+        return imha.get("kutu") instanceof Map && imha.get("kdf") instanceof Map;
+    }
+
+    /**
+     * İmha parolası: kilit ekranına ana parola yerine bu parola girilirse kasa yine açılır,
+     * ama içindeki bütün dosyalar (fotoğraf/video/belge) silinir; parola kayıtları aynen kalır.
+     *
+     * DEK'in bir kopyası, imha parolasından Argon2id ile türetilen anahtarla sarılır
+     * (anahtar: MK --HKDF("oxkasa|v1|imha")--> 32B, AAD = "oxkasa|1|<id>|imha").
+     * Ana parola değişse/kurtarma kullanılsa da DEK aynı kaldığı için imha kutusu geçerli kalır.
+     */
+    public Map<String, Object> imhaAyarla(String parola) {
+        if (kilitli || dosyaHam == null || dek == null) return hata("Kasa kilitli");
+        if (parola == null || parola.length() < EN_AZ_PAROLA) {
+            return hata("İmha parolası en az " + EN_AZ_PAROLA + " karakter olmalı");
+        }
+        if (kekDenetle(dosyaHam, parola)) {
+            return hata("İmha parolası ana parolayla aynı olamaz");
+        }
+        String id = Json.al(dosyaHam, "id", "");
+        try {
+            byte[] tuz = Kripto.rastgele(16);
+            byte[] mk = Kripto.argon2id(parola.toCharArray(), tuz, BELLEK_KIB, TUR, PARALEL);
+            byte[] anahtar = Kripto.hkdf(mk, null, IMHA_NITELIK, 32);
+            Map<String, Object> ikdf = Json.nesne("ad", "argon2id", "bellek", BELLEK_KIB,
+                    "tur", TUR, "paralel", PARALEL, "tuz", Kripto.b64(tuz));
+            dosyaHam.put("imha", Json.nesne("kdf", ikdf, "kutu", kutuYap(anahtar, dek, aadImha(id))));
+            diskeYaz(dosyaHam);
+            Kripto.sifirla(mk);
+            Kripto.sifirla(anahtar);
+            return basarili("İmha parolası ayarlandı");
+        } catch (Exception e) {
+            return hata("İmha parolası ayarlanamadı: " + e.getMessage());
+        }
+    }
+
+    /** İmha parolasını kaldırır (ana parola yine tek geçerli yol olur). */
+    public Map<String, Object> imhaKaldir() {
+        if (kilitli || dosyaHam == null) return hata("Kasa kilitli");
+        if (!imhaVar()) return hata("İmha parolası ayarlı değil");
+        try {
+            dosyaHam.remove("imha");
+            diskeYaz(dosyaHam);
+            return basarili("İmha parolası kaldırıldı");
+        } catch (Exception e) {
+            return hata("Kaldırılamadı: " + e.getMessage());
+        }
+    }
+
+    /**
+     * İmha: şifreli dosya parçalarını ve dosya meta listesini siler. Kayıtlar (parolalar,
+     * notlar, kartlar, TOTP sırları) kasada aynen kalır. Silinen dosya sayısını döndürür.
+     */
+    private int imhaDosyalari() {
+        File d = new File(dizin, "dosyalar");
+        File[] fl = d.listFiles();
+        int sayi = 0;
+        if (fl != null) {
+            for (File f : fl) {
+                if (f.isFile()) sayi++;
+                f.delete();
+            }
+        }
+        d.mkdirs();   // dizin kalsın: imha sonrası yeni dosya eklenebilsin
+        List<Object> l = dosyaListesi();
+        l.clear();
+        try {
+            veriKaydet();
+        } catch (IOException ignored) {
+        }
+        return sayi;
+    }
+
+    /** Verilen parola ana parola mı? (kek kutusu açılıyor mu — imha parolası bununla karşılaştırılır.) */
+    private static boolean kekDenetle(Map<String, Object> ham, String parola) {
+        try {
+            Map<String, Object> kdf = Json.alNesne(ham, "kdf");
+            byte[] mk = Kripto.argon2id(parola.toCharArray(), Kripto.b64c(Json.al(kdf, "tuz", "")),
+                    (int) Json.alSayi(kdf, "bellek", BELLEK_KIB),
+                    (int) Json.alSayi(kdf, "tur", TUR),
+                    (int) Json.alSayi(kdf, "paralel", PARALEL));
+            byte[] kek = Kripto.hkdf(mk, null, "oxkasa|v1|kek", 32);
+            try {
+                byte[] d = kutuAc(kek, Json.alNesne(ham, "kek"), aadMetni(kdf, Json.al(ham, "id", "")));
+                return d != null && d.length == 32;
+            } finally {
+                Kripto.sifirla(mk);
+                Kripto.sifirla(kek);
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Verilen parola imha parolası mı? Öyleyse DEK'i döndürür, değilse null. */
+    private static byte[] imhaDek(Map<String, Object> ham, String parola) {
+        Map<String, Object> imha = Json.alNesne(ham, "imha");
+        Map<String, Object> kdf = Json.alNesne(imha, "kdf");
+        if (kdf.isEmpty() || Json.alNesne(imha, "kutu").isEmpty()) return null;
+        try {
+            byte[] mk = Kripto.argon2id(parola.toCharArray(), Kripto.b64c(Json.al(kdf, "tuz", "")),
+                    (int) Json.alSayi(kdf, "bellek", BELLEK_KIB),
+                    (int) Json.alSayi(kdf, "tur", TUR),
+                    (int) Json.alSayi(kdf, "paralel", PARALEL));
+            byte[] anahtar = Kripto.hkdf(mk, null, IMHA_NITELIK, 32);
+            try {
+                return kutuAc(anahtar, Json.alNesne(imha, "kutu"), aadImha(Json.al(ham, "id", "")));
+            } finally {
+                Kripto.sifirla(mk);
+                Kripto.sifirla(anahtar);
+            }
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ============================================================ kasa kimliği / parmak izi
@@ -630,6 +782,9 @@ public final class Kasa {
         } catch (Exception e) {
             return hata("Mevcut parola yanlış");
         }
+        if (imhaDek(dosyaHam, yeni) != null) {
+            return hata("Yeni parola imha parolasıyla aynı olamaz");
+        }
         try {
             String id = Json.al(dosyaHam, "id", "");
             byte[] tuz = Kripto.rastgele(16);
@@ -911,6 +1066,10 @@ public final class Kasa {
 
     private static String aadKurtarma(String id) {
         return "oxkasa|" + SURUM + "|" + id + "|kurtarma";
+    }
+
+    private static String aadImha(String id) {
+        return "oxkasa|" + SURUM + "|" + id + "|imha";
     }
 
     private static Map<String, Object> kutuYap(byte[] anahtar, byte[] acik, String aad) {

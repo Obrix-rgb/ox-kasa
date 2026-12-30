@@ -1,7 +1,7 @@
 # OX Kasa
 
 **Sunucusuz, uçtan uca şifreli parola kasası.** Kasan bu cihazda doğar, hiçbir sunucuya
-bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.3.3** (Android 8+).
+bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.4.0** (Android 8+).
 
 - 🔐 **AES-256-GCM** (her yazımda rastgele 96 bit nonce, 128 bit etiket, AAD ile başlığa bağlı)
 - 🧂 **Argon2id** ana parola → anahtar (64 MiB, t=3, p=4; Bouncy Castle, saf Java)
@@ -18,6 +18,9 @@ bağlanmaz; şifreli kasa dosyası yalnız senin elinde kalır. Sürüm **1.3.3*
   "her kullanımda kullanıcı doğrulaması" ister, parmak izi doğrulanmadan kullanılamaz
 - 💾 Şifreli **yedek** (`.oxkasa`, yalnız kayıtlar) ve **tam yedek** (`.zip`, kasa + bütün dosyalar)
   kaydet / geri yükle · parola değiştirme · kasa silme
+- 💥 **İmha parolası** (isteğe bağlı): kilit ekranına bu parola girilirse kasa yine açılır, ama
+  **içindeki bütün dosyalar kalıcı olarak silinir**; parola kayıtları, notlar, kartlar ve TOTP
+  kodları aynen kalır
 
 ## Güvenlik tasarımı
 
@@ -35,6 +38,7 @@ Kasa dosyası `kasa.oxd` (JSON, tüm alanlar şifreli kutular):
 | `kdf` | Argon2id parametreleri + tuz |
 | `kek` | `DEK`'in KEK ile sarılmış hâli (AAD = başlık: sürüm, id, kdf) |
 | `kurtarma` | `DEK`'in RK_KEK ile sarılmış hâli (AAD = sürüm, id, "kurtarma") |
+| `imha` | (varsa) `DEK`'in imha parolasından türeyen anahtarla sarılmış hâli (AAD = sürüm, id, "imha") |
 | `veri` | Kayıtların DEK ile şifreli hâli (AAD = başlık) |
 
 - Parolalar, kullanıcı adları, notlar, TOTP sırları **hiçbir zaman düz metin** olarak diske yazılmaz.
@@ -51,6 +55,22 @@ Kasa dosyası `kasa.oxd` (JSON, tüm alanlar şifreli kutular):
 - Zaman aşımı/kötüye kullanım kilidi yok (hobi kullanımı; cihazın kendi şifrelemesi taban).
 - Passkey/Credential Manager entegrasyonu bu sürümde yok (yol haritası).
 - P2P/WebDAV senkron yok; yedekleme dosya ile taşınır.
+
+## 1.4.0 — imha parolası (dosyaları silen ikinci parola)
+
+- Ayarlar → **İmha parolası**: ana paroladan farklı ikinci bir parola belirlenir (en az 8 karakter,
+  ana parolayla aynı olamaz; ana parola da imha parolası yapılamaz).
+- **Aynı kilit ekranına** yazılır: bu parola girilince kasa **açılır**, ancak **bütün dosyalar**
+  (`dosyalar/*.oxf` + dosya meta listesi) **kalıcı olarak silinir**. Parola kayıtları, notlar,
+  kartlar, TOTP kodları ve kasa ayarları **aynen kalır**. Sonuç: "Kasa açıldı · imha parolası:
+  N dosya silindi (kayıtlar duruyor)" bildirimi.
+- Kripto: `MK --Argon2id(imha tuzu)--> HKDF("oxkasa|v1|imha")` → 32B anahtar, `DEK` bu anahtarla
+  AES-256-GCM sarılır (`kasa.oxd` → `imha:{kdf,kutu}`, AAD = `oxkasa|1|<id>|imha`). Ana parola
+  değişse ya da kurtarma anahtarı kullanılsa da `DEK` aynı kaldığı için imha kutusu geçerli kalır.
+- Yerel dosya deposu dizini silinmez, boşaltılır: imha sonrası yeni dosya eklenebilir.
+- Bilinen sınır: daha önce kaydedilmiş **tam yedek (zip)** dosyaları bu işlemden etkilenmez;
+  imha parolası `imhaKaldir` ile kaldırılabilir, 1.1.0+ biyo kaydı aynen çalışır.
+- Testler: JVM **145/145** (+22 imha), UI **130/130** (+13).
 
 ## 1.3.3 — güncelleme APK'sı kurulumdan sonra silinir
 

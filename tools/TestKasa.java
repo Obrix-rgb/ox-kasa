@@ -28,6 +28,8 @@ public final class TestKasa {
         testKasa();
         System.out.println("== Dosyalar (şifreli dosya deposu) ==");
         testDosyalar();
+        System.out.println("== İmha parolası ==");
+        testImha();
         System.out.println();
         System.out.println("SONUC: " + gecen + "/" + (gecen + kalan));
         if (kalan > 0) System.exit(1);
@@ -160,6 +162,59 @@ public final class TestKasa {
         while ((r = in.read(b)) > 0) bo.write(b, 0, r);
         in.close();
         return bo.toByteArray();
+    }
+
+    static void testImha() throws Exception {
+        File dizin = new File("/tmp/oxkasa-imha-" + System.nanoTime());
+        dizin.mkdirs();
+        Kasa k = new Kasa(dizin);
+        Map<String, Object> kur = k.kur("ana-parola-123");
+        ok(Json.alBool(kur, "ok", false), "kasa kuruldu (imha testi)");
+        ok(!k.imhaVar(), "imha parolası başta yok");
+
+        Map<String, Object> r = k.kayitKaydet(Json.nesne("tip", "giris", "ad", "E-posta",
+                "kullanici", "a@b.c", "sifre", "S3cret!"));
+        ok(Json.alBool(r, "ok", false), "kayıt eklendi (imha testi)");
+        byte[] foto = rastgeleBayt(100000, 9);
+        Map<String, Object> e = k.dosyaEkle(new java.io.ByteArrayInputStream(foto), "foto.jpg", "image/jpeg");
+        ok(Json.alBool(e, "ok", false), "dosya eklendi (imha testi)");
+        ok(Json.alDizi(k.dosyalar(), "liste").size() == 1, "1 dosya var (imha testi)");
+
+        ok(!Json.alBool(k.imhaAyarla("ana-parola-123"), "ok", true), "imha parolası ana parolayla aynı olamaz");
+        ok(!Json.alBool(k.imhaAyarla("kisa"), "ok", true), "kısa imha parolası reddedildi");
+        ok(Json.alBool(k.imhaAyarla("imha-parola-456"), "ok", false), "imha parolası ayarlandı");
+        ok(k.imhaVar(), "imhaVar true");
+
+        String ham = new String(java.nio.file.Files.readAllBytes(new File(dizin, "kasa.oxd").toPath()), "UTF-8");
+        ok(ham.indexOf("imha-parola-456") < 0, "imha parolası diskte düz metin değil");
+        ok(ham.indexOf("\"imha\"") >= 0, "kasa dosyasında imha kutusu var");
+
+        ok(Json.alBool(k.sifreDegistir("ana-parola-123", "ana-parola-789"), "ok", false),
+                "ana parola değişti (imha kutusu geçerli kalmalı)");
+
+        k.kilit();
+        ok(!Json.alBool(k.ac("imha-parola-456e"), "ok", true), "yanlış parola reddedildi (imha testi)");
+
+        Map<String, Object> imhaAc = k.ac("imha-parola-456");
+        ok(Json.alBool(imhaAc, "ok", false), "imha parolasıyla kasa açıldı");
+        ok(Json.alBool(imhaAc, "imha", false), "sonuç imha işaretli");
+        ok(Json.alSayi(imhaAc, "silinen", -1) == 1, "1 dosya silindi");
+        ok(Json.alDizi(k.dosyalar(), "liste").size() == 0, "dosya listesi boş");
+        File dd = new File(dizin, "dosyalar");
+        ok(dd.listFiles() == null || dd.listFiles().length == 0, "dosyalar dizini boş");
+        ok(Json.alDizi(k.kayitlar(), "liste").size() == 1, "kayıtlar aynen duruyor");
+
+        Map<String, Object> e2 = k.dosyaEkle(new java.io.ByteArrayInputStream(rastgeleBayt(1000, 3)),
+                "yeni.bin", "application/octet-stream");
+        ok(Json.alBool(e2, "ok", false), "imha sonrası yeni dosya eklenebiliyor");
+        ok(!Json.alBool(k.sifreDegistir("ana-parola-789", "imha-parola-456"), "ok", true),
+                "ana parola imha parolası yapılamaz");
+
+        ok(Json.alBool(k.imhaKaldir(), "ok", false), "imha parolası kaldırıldı");
+        ok(!k.imhaVar(), "imhaVar false (kaldırıldı)");
+        k.kilit();
+        ok(!Json.alBool(k.ac("imha-parola-456"), "ok", true), "kaldırılan imha parolası artık açmıyor");
+        ok(Json.alBool(k.ac("ana-parola-789"), "ok", false), "ana parola hâlâ açıyor");
     }
 
     static void testDosyalar() throws Exception {

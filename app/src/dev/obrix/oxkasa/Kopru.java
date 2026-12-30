@@ -99,6 +99,10 @@ public final class Kopru {
                 return kasa.kayitSil(s1);
             case "sifreDegistir":
                 return kasa.sifreDegistir(s1, s2);
+            case "imhaAyarla":
+                return kasa.imhaAyarla(s1);
+            case "imhaKaldir":
+                return kasa.imhaKaldir();
             case "yedekAl":
                 return kasa.yedekMetni();
             case "yedekYukle":
@@ -189,6 +193,7 @@ public final class Kopru {
         m.put("panoSn", Ayarlar.al(ctx).panoSn());
         m.put("tasi", Ayarlar.al(ctx).tasi());
         m.put("surecKapat", Ayarlar.al(ctx).surecKapat());
+        m.put("imha", kasa.imhaVar());
         Map<String, Object> b = Biyo.durum(ctx, kasa);
         m.put("biyo", Json.nesne("var", Json.alBool(b, "var", false), "etkin", Json.alBool(b, "etkin", false)));
         return m;
